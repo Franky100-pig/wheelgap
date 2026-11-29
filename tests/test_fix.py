@@ -1510,6 +1510,38 @@ def test_fix_names_same_named_inputs_by_their_paths(capsys, fake_pypi, gap_wheel
     ]
 
 
+@pytest.mark.parametrize(
+    ("cwd", "shown"),
+    [
+        (".", ["a/requirements.txt", "b/req.txt", "b/requirements.txt"]),
+        ("a", ["requirements.txt", "../b/req.txt", "../b/requirements.txt"]),
+    ],
+)
+def test_fix_names_an_included_file_that_shares_a_label_with_an_input(
+    capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch, cwd, shown
+):
+    # #861: b/req.txt includes b/requirements.txt, whose label was the same as the input a/requirements.txt's. Both
+    # files named "requirements.txt" printed the same line, and neither said which file it meant.
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    (tmp_path / "b" / "req.txt").write_text("-r requirements.txt\n", encoding="utf-8")
+    (tmp_path / "b" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path / cwd)
+    inputs = [str(tmp_path / "a" / "requirements.txt"), str(tmp_path / "b" / "req.txt")]
+    args = [*inputs, "-p", "3.14t", "-t", "win-arm64", "--fix"]
+    _, out, _ = run(capsys, *args)
+    assert f"In {shown[0]}, change the pins to fixme==1.3.\n" in out
+    assert f"In {shown[2]}, change the pins to fixme==1.3.\n" in out
+    assert out.count("change the pins to fixme==1.3.\n") == 2
+    _, data, _ = gap_wheels_json(capsys, *args)
+    assert data["sources"] == shown[:2]
+    assert [p["fix"]["win-arm64"]["how"] for p in data["packages"]] == [
+        f"In {shown[0]}, change the pins to fixme==1.3.",
+        f"In {shown[2]}, change the pins to fixme==1.3.",
+    ]
+
+
 def test_fix_names_a_dockerfile_input_by_its_path_in_the_build_context(
     capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch
 ):
