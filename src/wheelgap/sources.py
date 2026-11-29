@@ -3642,7 +3642,7 @@ def _read_requirements(
     folder of the new name."""
     path = Path(os.path.abspath(path))
     resolved = path.resolve()
-    if read_files is not None:
+    if read_files is not None and not constraint:  # --fix names a -c file through the input, never by its own label
         read_files.append(path)
     if stack is None:
         stack = []
@@ -5116,16 +5116,28 @@ def load_inputs(
         raise SourceError("--environment applies to pixi.lock inputs only")
     # An input is labelled by its name, and a requirements file names each file it includes by that file's path from
     # its folder. Two different files can still come out with the same label: an include and another input (#861), not
-    # only two inputs (#826), so every file a source reads is counted here, not only the inputs themselves.
-    labelled: dict[str, list[str]] = {}
-    for s in sources:
-        for label, file in _source_files(s):
-            labelled.setdefault(label, []).append(file)
-    for s in sources:
-        if any(len(labelled[label]) > 1 for label, _ in _source_files(s)):
+    # only two inputs (#826), so every file a source reads is counted here, not only the inputs themselves. A file read
+    # twice (two includes of it, or an input another input includes) is still one file, so each label keeps a set.
+    # Relabelling an input puts a folder in its includes' labels, which can clash with another source's include, so this
+    # repeats until no clash is left (each pass relabels at least one source, once).
+    relabelled: set[int] = set()
+    while True:
+        labelled: dict[str, set[str]] = {}
+        for s in sources:
+            for label, file in _source_files(s):
+                labelled.setdefault(label, set()).add(file)
+        clashing = [
+            i
+            for i, s in enumerate(sources)
+            if i not in relabelled and any(len(labelled[label]) > 1 for label, _ in _source_files(s))
+        ]
+        if not clashing:
+            return sources
+        for i in clashing:
+            s = sources[i]
             assert s.path is not None  # _source_files only names files
             s.label = _relative_label(s.path, Path.cwd()) or s.path.absolute().as_posix()
-    return sources
+            relabelled.add(i)
 
 
 def _source_files(source: Source) -> list[tuple[str, str]]:
