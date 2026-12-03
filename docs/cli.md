@@ -984,6 +984,21 @@ wheelgap lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,win-amd64
 wheelgap lockdown requirements.txt -p 3.12 --distro alpine --deps
 ```
 
+### `--lockdown-format` {#lockdown-format}
+
+With `--lockdown`, print the same plan as uv's environment variables instead of settings-file lines. `env` gives
+plain `KEY=value` lines for a CI job's environment (a `.env` file, or a Compose `environment:` list); `dockerfile`
+gives `ENV KEY=value` lines for a Dockerfile. uv reads a list setting like `UV_NO_BINARY_PACKAGE` as
+**space-separated** names: a comma makes it reject the value as one name (checked with uv 0.13.12), so the package
+list is printed with spaces. It takes a uv.lock: a requirements file is refused, since whether pip's
+`PIP_ONLY_BINARY` and `PIP_NO_BINARY` keep `--only-binary` before `--no-binary` hasn't been checked. With `--json`,
+the form is in `lockdown.format` and the lines in `lockdown.settings`. Needs `--lockdown`.
+
+```console
+wheelgap lockdown uv.lock -p 3.13 -t linux-aarch64 --lockdown-format env
+wheelgap lockdown uv.lock -p 3.13 -t linux-aarch64 --lockdown-format dockerfile
+```
+
 ### `-q`, `--quiet`, `--no-quiet` {#quiet}
 
 Print only the gap summary and the affected package names. Clean runs without ignored packages are silent, and JSON

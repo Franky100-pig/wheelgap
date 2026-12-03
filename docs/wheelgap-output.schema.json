@@ -272,7 +272,8 @@
                 "file": {"type": "string", "description": "Where the settings go: for a uv.lock, the file uv reads the project's settings from (a uv.toml beside it wins over pyproject.toml; a parent folder's file when the project has none; else pyproject.toml), named relative to the lock's folder when it's there; for a requirements file, the file itself."},
                 "table": {"type": ["string", "null"], "description": "uv: the table the keys go in ([tool.uv] in a pyproject.toml); null in a uv.toml and for pip."},
                 "shared": {"type": "boolean", "description": "uv: file is a parent folder's, so the settings apply to every project under it."},
-                "settings": {"type": "string", "description": "The lines to add, newline-terminated: no-build = true and no-binary-package (in table, if it isn't null), or --only-binary :all: then one --no-binary line per allowed package, in that order (pip drops a --no-binary that comes before --only-binary :all:)."},
+                "settings": {"type": "string", "description": "The lines to add, newline-terminated: no-build = true and no-binary-package (in table, if it isn't null), or --only-binary :all: then one --no-binary line per allowed package, in that order (pip drops a --no-binary that comes before --only-binary :all:). With format, uv's environment variables instead: UV_NO_BUILD=1 and a space-separated UV_NO_BINARY_PACKAGE, optionally ENV-prefixed for a Dockerfile."},
+                "format": {"enum": ["env", "dockerfile"], "description": "Present only with --lockdown-format: the form settings take, instead of settings-file lines."},
                 "targets": {"type": "array", "items": {"type": "string"}, "description": "The targets the settings hold for: those checked that can build from source."},
                 "allowed": {
                     "type": "array",

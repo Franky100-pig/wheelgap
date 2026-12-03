@@ -71,9 +71,12 @@ class Plan:
     def complete(self) -> bool:
         return not self.split and not self.unknown and self.uncovered is None
 
+    def _allowed_names(self) -> list[str]:
+        return sorted({b.name for b in self.allowed}, key=str.lower)
+
     def settings(self) -> list[str]:
         """The lines to add: every listed name is a PEP 508 name, so it needs no TOML escaping beyond json.dumps."""
-        names = sorted({b.name for b in self.allowed}, key=str.lower)
+        names = self._allowed_names()
         if self.installer == UV:
             lines = ["no-build = true"]
             if names:
@@ -81,8 +84,22 @@ class Plan:
             return lines
         return ["--only-binary :all:", *(f"--no-binary {n}" for n in names)]
 
+    def env_settings(self, *, dockerfile: bool = False) -> list[str]:
+        """The same plan as uv's environment variables, for a Dockerfile or a CI job's environment.
 
-def check_input(sources: list[Source]) -> Source:
+        uv reads a list setting like UV_NO_BINARY_PACKAGE as space-separated names. Checked with uv 0.13.12:
+        a comma makes uv parse the whole value as one name and reject it; a space separates two names.
+        """
+        if self.installer != UV:
+            raise ValueError("uv's environment variables can't be written for a pip plan")
+        prefix = "ENV " if dockerfile else ""
+        lines = [f"{prefix}UV_NO_BUILD=1"]
+        if names := self._allowed_names():
+            lines.append(f'{prefix}UV_NO_BINARY_PACKAGE="{" ".join(names)}"')
+        return lines
+
+
+def check_input(sources: list[Source], settings_format: str | None = None) -> Source:
     """The one input --lockdown can write settings for, or a SourceError saying why not. Decided before any lookup."""
     if len(sources) != 1:
         raise SourceError(
@@ -92,6 +109,12 @@ def check_input(sources: list[Source]) -> Source:
     if source.kind not in (UV, "requirements") or (source.kind == UV and source.uv_script is not None):
         raise SourceError(
             f"--lockdown writes settings for a project's uv.lock or a requirements file, not {source.label}"
+        )
+    if settings_format is not None and source.kind != UV:
+        raise SourceError(
+            f"--lockdown-format {settings_format} writes uv's environment variables, so it takes a uv.lock, not "
+            f"{source.label}: whether pip's PIP_ONLY_BINARY and PIP_NO_BINARY keep --only-binary before "
+            "--no-binary hasn't been checked"
         )
     already = f"{source.label}: --lockdown plans from an input without build settings, so remove them first (or run "
     already += "without --lockdown to check the input as it is)"
@@ -275,6 +298,7 @@ def text_lines(
     code: Callable[[str], str] = str,
     warn: Callable[[str], str] = str,
     dim: Callable[[str], str] = str,
+    settings_format: str | None = None,
 ) -> list[str]:
     out: list[str] = []
     builds = plan.allowed + plan.split
@@ -303,17 +327,24 @@ def text_lines(
     else:
         out.append(f"No package builds from source on the {_count(plan.targets)} checked.")
     out.append("")
-    if plan.installer == UV and plan.table:
+    if settings_format is not None:
+        where = "in a Dockerfile" if settings_format == "dockerfile" else "in a CI job's environment"
+        out.append(f"To stop every other package from building, set these environment variables {where}:")
+        settings = plan.env_settings(dockerfile=settings_format == "dockerfile")
+    elif plan.installer == UV and plan.table:
         out.append(
             f"To stop every other package from building, add these keys to the {plan.table} table in {plan.file} "
             "(start the table if there isn't one):"
         )
+        settings = plan.settings()
     elif plan.installer == UV:
         out.append(f"To stop every other package from building, add these keys to {plan.file}:")
+        settings = plan.settings()
     else:
         out.append(f"To stop every other package from building, add these lines to {plan.file}, in this order:")
+        settings = plan.settings()
     out.append("")
-    out.extend(f"  {code(line)}" for line in plan.settings())
+    out.extend(f"  {code(line)}" for line in settings)
     out.append("")
     if plan.shared:
         out.append(
@@ -323,7 +354,13 @@ def text_lines(
             )
         )
     if plan.allowed:
-        listed = "no-binary-package" if plan.installer == UV else "--no-binary"
+        listed = (
+            "UV_NO_BINARY_PACKAGE"
+            if settings_format is not None
+            else "no-binary-package"
+            if plan.installer == UV
+            else "--no-binary"
+        )
         out.append(
             dim(
                 f"A package in {listed} still builds, always from source. What its build needs (setuptools, cmake, "
@@ -392,7 +429,9 @@ def text_lines(
     return out
 
 
-def to_json(plan: Plan, multi_py: bool, fix_cells: list[fix.Cell] | None) -> dict[str, object]:
+def to_json(
+    plan: Plan, multi_py: bool, fix_cells: list[fix.Cell] | None, settings_format: str | None = None
+) -> dict[str, object]:
     def build_json(b: Build) -> dict[str, object]:
         out: dict[str, object] = {"name": b.name, "version": b.version}
         if b.direct:
@@ -401,13 +440,18 @@ def to_json(plan: Plan, multi_py: bool, fix_cells: list[fix.Cell] | None) -> dic
             out["builds_on"] = [t.label(multi_py) for t in b.on]
         return out
 
-    return {
+    out: dict[str, object] = {
         "complete": plan.complete,
         "installer": plan.installer,
         "file": plan.file,
         "table": plan.table,
         "shared": plan.shared,
-        "settings": "\n".join(plan.settings()) + "\n",
+        "settings": "\n".join(
+            plan.env_settings(dockerfile=settings_format == "dockerfile")
+            if settings_format is not None
+            else plan.settings()
+        )
+        + "\n",
         "targets": [t.label(multi_py) for t in plan.targets],
         "allowed": [build_json(b) for b in plan.allowed],
         "split": [
@@ -429,3 +473,6 @@ def to_json(plan: Plan, multi_py: bool, fix_cells: list[fix.Cell] | None) -> dic
         "uncovered": plan.uncovered,
         "narrowed": plan.narrowed,
     }
+    if settings_format is not None:
+        out["format"] = settings_format
+    return out

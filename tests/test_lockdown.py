@@ -354,3 +354,64 @@ def test_with_the_settings_in_the_check_is_a_gate(capsys, tmp_path):
     # And --lockdown won't plan over settings that are already there.
     code, _, err = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")
     assert code == 2 and "pyproject.toml sets no-build, no-binary-package" in err
+
+
+@pytest.mark.parametrize(
+    "fmt,first,second,where",
+    [
+        ("env", "UV_NO_BUILD=1", 'UV_NO_BINARY_PACKAGE="gitdep sdistonly"', "in a CI job's environment"),
+        (
+            "dockerfile",
+            "ENV UV_NO_BUILD=1",
+            'ENV UV_NO_BINARY_PACKAGE="gitdep sdistonly"',
+            "in a Dockerfile",
+        ),
+    ],
+)
+def test_the_plan_as_uv_environment_variables(capsys, tmp_path, fmt, first, second, where):
+    lock = _uv_project(
+        tmp_path, _app("sdistonly", "gitdep"), _pkg("sdistonly", "1.0"), _pkg("gitdep", "0.1", source=GIT)
+    )
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", fmt)
+    assert code == 0
+    assert f"To stop every other package from building, set these environment variables {where}:" in out
+    assert f"  {first}\n  {second}\n" in out
+    assert "no-build = true" not in out and "no-binary-package =" not in out
+    assert "A package in UV_NO_BINARY_PACKAGE still builds" in out
+    # The rest of the plan is the same: the env form only swaps the settings block.
+    assert "sdistonly 1.0  builds on every target → allowed below" in out
+
+
+def test_env_format_with_nothing_to_allow(capsys, tmp_path):
+    lock = _uv_project(tmp_path, _app("haswheel"), _pkg("haswheel", "2.0", wheels=["haswheel-2.0-py3-none-any.whl"]))
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", "env")
+    assert code == 0
+    assert _settings(out) == "UV_NO_BUILD=1"
+    assert "UV_NO_BINARY_PACKAGE" not in out
+
+
+def test_env_format_in_json(capsys, tmp_path):
+    lock = _uv_project(tmp_path, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", "dockerfile", "--json")
+    data = json.loads(out)
+    _assert_matches_output_schema(data)
+    assert code == 0
+    assert data["lockdown"]["format"] == "dockerfile"
+    assert data["lockdown"]["settings"] == 'ENV UV_NO_BUILD=1\nENV UV_NO_BINARY_PACKAGE="sdistonly"\n'
+
+
+@pytest.mark.parametrize("fmt", ["env", "dockerfile"])
+def test_env_format_refuses_requirements(capsys, tmp_path, fmt):
+    reqs = tmp_path / "requirements.txt"
+    reqs.write_text("sdistonly==1.0\n", encoding="utf-8")
+    code, out, err = run(capsys, "lockdown", str(reqs), *LINUX_WIN, "--lockdown-format", fmt)
+    assert code == 2 and out == ""
+    assert f"--lockdown-format {fmt} writes uv's environment variables, so it takes a uv.lock, not" in err
+    assert "requirements.txt" in err
+
+
+def test_lockdown_format_needs_lockdown(capsys, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        run(capsys, _uv_project(tmp_path, _app()), "--lockdown-format", "env")
+    assert e.value.code == 2
+    assert "--lockdown-format needs --lockdown" in capsys.readouterr().err

@@ -377,6 +377,13 @@ def make_parser() -> argparse.ArgumentParser:
         "requirements file (also `wheelgap lockdown ...`); turns on --fix unless offline",
     )
     p.add_argument(
+        "--lockdown-format",
+        choices=["env", "dockerfile"],
+        help="with --lockdown, print the plan as uv's environment variables instead of settings-file lines: plain "
+        "KEY=value lines for a CI job's environment (env) or ENV KEY=value lines for a Dockerfile (dockerfile); "
+        "takes a uv.lock, not a requirements file",
+    )
+    p.add_argument(
         "-q",
         "--quiet",
         action=argparse.BooleanOptionalAction,
@@ -2237,6 +2244,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         parser.error("--lockdown has text and --json output, not --markdown")
     if args.lockdown and args.print_gap_wheel_snippet:
         parser.error("--lockdown and --print-gap-wheel-snippet each print their own settings: use one at a time")
+    if args.lockdown_format and not args.lockdown:
+        parser.error("--lockdown-format needs --lockdown")
     if args.print_gap_wheel_snippet:
         if not args.fix:
             parser.error("--print-gap-wheel-snippet needs --fix")
@@ -2785,7 +2794,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 "(--fix alone covers the others)"
             )
         if args.lockdown:
-            lockdown.check_input(sources)  # before any lookup, as for --print-gap-wheel-snippet
+            lockdown.check_input(sources, args.lockdown_format)  # before any lookup, as for --print-gap-wheel-snippet
         if default_platforms:
             # Nobody asked for these platforms, so a uv.lock made with [tool.uv] environments is checked on the
             # default platforms it was locked for. One it covers for some of the Pythons only stays, and is an
@@ -3583,7 +3592,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         ):  # as the plain check: settings for nothing aren't a plan
             print(style.dim("No packages to check."))
             return 0
-        for ln in lockdown.text_lines(lockdown_plan, multi_py, fix_cells, style.bold, style.yellow, style.dim):
+        for ln in lockdown.text_lines(
+            lockdown_plan, multi_py, fix_cells, style.bold, style.yellow, style.dim, args.lockdown_format
+        ):
             print(ln)
         for r in installed_rows:
             if r.package.error:
@@ -3647,7 +3658,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 from_log_notes=from_log_notes if args.from_log is not None else None,
                 lockdown_plan=None
                 if lockdown_plan is None
-                else lockdown.to_json(lockdown_plan, len({t.python for t in targets}) > 1, fix_cells),
+                else lockdown.to_json(
+                    lockdown_plan, len({t.python for t in targets}) > 1, fix_cells, args.lockdown_format
+                ),
             )
         )
         return code
