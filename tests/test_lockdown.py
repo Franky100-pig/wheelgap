@@ -359,7 +359,7 @@ def test_with_the_settings_in_the_check_is_a_gate(capsys, tmp_path):
 @pytest.mark.parametrize(
     "fmt,first,second,where",
     [
-        ("env", "UV_NO_BUILD=1", 'UV_NO_BINARY_PACKAGE="gitdep sdistonly"', "in a CI job's environment"),
+        ("env", "UV_NO_BUILD=1", "UV_NO_BINARY_PACKAGE=gitdep sdistonly", "in a CI job's environment"),
         (
             "dockerfile",
             "ENV UV_NO_BUILD=1",
@@ -380,6 +380,9 @@ def test_the_plan_as_uv_environment_variables(capsys, tmp_path, fmt, first, seco
     assert "A package in UV_NO_BINARY_PACKAGE still builds" in out
     # The rest of the plan is the same: the env form only swaps the settings block.
     assert "sdistonly 1.0  builds on every target → allowed below" in out
+    # wheelgap can't see environment variables, so it doesn't promise the --fail-on missing gate.
+    assert "is the gate" not in out
+    assert "wheelgap reads build settings from the project's files, not the environment" in out
 
 
 def test_env_format_with_nothing_to_allow(capsys, tmp_path):

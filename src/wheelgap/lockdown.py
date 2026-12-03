@@ -92,10 +92,12 @@ class Plan:
         """
         if self.installer != UV:
             raise ValueError("uv's environment variables can't be written for a pip plan")
-        prefix = "ENV " if dockerfile else ""
-        lines = [f"{prefix}UV_NO_BUILD=1"]
+        lines = ["ENV UV_NO_BUILD=1" if dockerfile else "UV_NO_BUILD=1"]
         if names := self._allowed_names():
-            lines.append(f'{prefix}UV_NO_BINARY_PACKAGE="{" ".join(names)}"')
+            # Only a Dockerfile's ENV strips quotes: a Compose environment: list, docker run --env-file and
+            # $GITHUB_ENV keep them as part of the value, so the plain form isn't quoted.
+            value = " ".join(names)
+            lines.append(f'ENV UV_NO_BINARY_PACKAGE="{value}"' if dockerfile else f"UV_NO_BINARY_PACKAGE={value}")
         return lines
 
 
@@ -346,7 +348,7 @@ def text_lines(
     out.append("")
     out.extend(f"  {code(line)}" for line in settings)
     out.append("")
-    if plan.shared:
+    if plan.shared and settings_format is None:
         out.append(
             warn(
                 f"! uv reads this project's settings from {plan.file}, a parent folder's file, so they apply to every "
@@ -419,6 +421,15 @@ def text_lines(
             "every target you install on (-t, -p, --glibc, or [tool.wheelgap])."
         )
     )
+    if settings_format is not None:
+        out.append(
+            dim(
+                "wheelgap reads build settings from the project's files, not the environment, so `wheelgap --fail-on "
+                "missing` can't see these: to gate a change that adds a build, put the same settings in "
+                f"{plan.file} too (run --lockdown without --lockdown-format)."
+            )
+        )
+        return out
     out.append(
         dim(
             'Once they\'re in, `wheelgap --fail-on missing` (or fail-on = "missing" in [tool.wheelgap]) is the gate: '

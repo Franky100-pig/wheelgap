@@ -988,7 +988,10 @@ wheelgap lockdown requirements.txt -p 3.12 --distro alpine --deps
 
 With `--lockdown`, print the same plan as uv's environment variables instead of settings-file lines. `env` gives
 plain `KEY=value` lines for a CI job's environment (a `.env` file, or a Compose `environment:` list); `dockerfile`
-gives `ENV KEY=value` lines for a Dockerfile. uv reads a list setting like `UV_NO_BINARY_PACKAGE` as
+gives `ENV KEY=value` lines for a Dockerfile. Only the Dockerfile form quotes the package list: a Compose
+`environment:` list, `docker run --env-file` and `$GITHUB_ENV` keep quotes as part of the value (a YAML `env:` block
+takes `KEY: value`). wheelgap reads build settings from the project's files, not the environment, so the
+`--fail-on missing` gate needs the settings-file form too. uv reads a list setting like `UV_NO_BINARY_PACKAGE` as
 **space-separated** names: a comma makes it reject the value as one name (checked with uv 0.13.12), so the package
 list is printed with spaces. It takes a uv.lock: a requirements file is refused, since whether pip's
 `PIP_ONLY_BINARY` and `PIP_NO_BINARY` keep `--only-binary` before `--no-binary` hasn't been checked. With `--json`,
