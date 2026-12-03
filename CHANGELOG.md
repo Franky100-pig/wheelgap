@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `--lockdown-format env` (or `dockerfile`) prints the `wheelgap lockdown` plan as uv's environment variables (`UV_NO_BUILD=1` and a space-separated `UV_NO_BINARY_PACKAGE`) for a CI job or a Dockerfile instead of settings-file lines, with the form in `--json`'s `lockdown.format`; a requirements file is refused since pip's `PIP_ONLY_BINARY` / `PIP_NO_BINARY` order hasn't been checked (#927)
 ## 0.17.0 (2026-12-02)
 
 - `wheelgap lockdown` (or `--lockdown`) prints the settings that stop packages from building from source, and so running their own build code, at install time: `[tool.uv] no-build` with only the packages that must build in `no-binary-package`, or `--only-binary :all:` and `--no-binary` lines in the order pip needs. A package with a wheel on some targets and a build on others is named with `--fix`'s way out instead, and `wheelgap --fail-on missing` then fails any change that adds a build (#916)
