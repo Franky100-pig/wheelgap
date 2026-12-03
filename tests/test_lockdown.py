@@ -404,11 +404,12 @@ def test_env_format_in_json(capsys, tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["env", "dockerfile"])
-def test_env_format_refuses_requirements(capsys, tmp_path, fmt):
+def test_env_format_refuses_requirements(capsys, fake_pypi, tmp_path, fmt):
     reqs = tmp_path / "requirements.txt"
     reqs.write_text("sdistonly==1.0\n", encoding="utf-8")
     code, out, err = run(capsys, "lockdown", str(reqs), *LINUX_WIN, "--lockdown-format", fmt)
     assert code == 2 and out == ""
+    assert fake_pypi == []  # refused before any lookup
     assert f"--lockdown-format {fmt} writes uv's environment variables, so it takes a uv.lock, not" in err
     assert "requirements.txt" in err
 

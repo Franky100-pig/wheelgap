@@ -990,10 +990,11 @@ With `--lockdown`, print the same plan as uv's environment variables instead of 
 plain `KEY=value` lines for a CI job's environment (a `.env` file, or a Compose `environment:` list); `dockerfile`
 gives `ENV KEY=value` lines for a Dockerfile. Only the Dockerfile form quotes the package list: a Compose
 `environment:` list, `docker run --env-file` and `$GITHUB_ENV` keep quotes as part of the value (a YAML `env:` block
-takes `KEY: value`; a shell that `source`s a `.env` file needs the quotes, so use the Dockerfile form's value there).
+takes `KEY: value`; a shell that `source`s a `.env` file needs the Dockerfile form's quoted value, and needs the
+variables exported, e.g. `set -a; . ./.env; set +a`).
 The variables reach every uv command run with them, not only this project's: a later `uvx` or `uv tool install` that
-needs a build fails too, where the settings-file form doesn't. wheelgap reads build settings from the project's files, not the environment, so the
-`--fail-on missing` gate needs the settings-file form too. uv reads a list setting like `UV_NO_BINARY_PACKAGE` as
+needs a build fails too, where the settings-file form doesn't. wheelgap reads build settings from the project's
+files, not the environment, so the `--fail-on missing` gate needs the settings-file form too. uv reads a list setting like `UV_NO_BINARY_PACKAGE` as
 **space-separated** names: a comma makes it reject the value as one name (checked with uv 0.13.12), so the package
 list is printed with spaces. It takes a uv.lock: a requirements file is refused, since whether pip's
 `PIP_ONLY_BINARY` and `PIP_NO_BINARY` keep `--only-binary` before `--no-binary` hasn't been checked. With `--json`,
