@@ -422,11 +422,19 @@ def text_lines(
         )
     )
     if settings_format is not None:
+        # A parent folder's file applies to every project under it, so say so where the file is named.
+        shared = ", a parent folder's file, so they'd apply to every project under it" if plan.shared else ""
         out.append(
             dim(
                 "wheelgap reads build settings from the project's files, not the environment, so `wheelgap --fail-on "
                 "missing` can't see these: to gate a change that adds a build, put the same settings in "
-                f"{plan.file} too (run --lockdown without --lockdown-format)."
+                f"{plan.file}{shared} too (run --lockdown without --lockdown-format)."
+            )
+        )
+        out.append(
+            dim(
+                "Environment variables reach every uv command that runs with them, not only this project's: a later "
+                "`uvx` or `uv tool install` that needs a build fails too."
             )
         )
         return out

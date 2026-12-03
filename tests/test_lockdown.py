@@ -418,3 +418,29 @@ def test_lockdown_format_needs_lockdown(capsys, tmp_path):
         run(capsys, _uv_project(tmp_path, _app()), "--lockdown-format", "env")
     assert e.value.code == 2
     assert "--lockdown-format needs --lockdown" in capsys.readouterr().err
+
+
+def test_env_format_with_a_parent_folders_settings_file(capsys, tmp_path):
+    (tmp_path / "uv.toml").write_text("# shared uv settings\n", encoding="utf-8")
+    project = tmp_path / "app"
+    project.mkdir()
+    lock = _uv_project(project, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", "env")
+    assert code == 0
+    assert "UV_NO_BINARY_PACKAGE=sdistonly\n" in out
+    # The settings-file warning is skipped, but the gate line still says the file is shared.
+    assert "! uv reads this project's settings from" not in out
+    assert "a parent folder's file, so they'd apply to every project under it too" in out
+    assert "a later `uvx` or `uv tool install` that needs a build fails too" in out
+
+
+def test_env_format_in_json_unquoted(capsys, tmp_path):
+    lock = _uv_project(
+        tmp_path, _app("sdistonly", "gitdep"), _pkg("sdistonly", "1.0"), _pkg("gitdep", "0.1", source=GIT)
+    )
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", "env", "--json")
+    data = json.loads(out)
+    _assert_matches_output_schema(data)
+    assert code == 0
+    assert data["lockdown"]["format"] == "env"
+    assert data["lockdown"]["settings"] == "UV_NO_BUILD=1\nUV_NO_BINARY_PACKAGE=gitdep sdistonly\n"
