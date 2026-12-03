@@ -5,6 +5,23 @@ Always say which Python and platforms you ship to: otherwise the CI runner's own
 gate, let the Python come from the project (a `.python-version`, `python` in [`[tool.wheelgap]`](configuration.md), or
 `--dockerfile`), so a pull request that bumps it is checked on the new one; for a plain check, pass `-p` and `-t`.
 
+## Keep builds off
+
+Once you have applied a complete [lockdown plan](cli.md#lockdown), check the updated lock on every
+dependency change, on the same platforms as the plan. As for any gate, let the Python come from the project (see
+above), so a pull request that bumps it is checked on the new one. The plan only holds for the Pythons it checked, so
+for a new Python make a new plan: `wheelgap lockdown` refuses a project that already sets `no-build` or
+`no-binary-package`, so take those keys out first, run it for the new Python, then put its settings in:
+
+```bash
+wheelgap uv.lock -t linux-x86_64 --fail-on missing
+```
+
+An index package that now needs a build on a checked target shows as `missing` and fails CI.
+Packages explicitly allowed to build still show as `source` and pass this gate. With the
+[GitHub Action](#github-action), put the same thing in `args` (`uv.lock -t linux-x86_64 --fail-on missing`)
+and leave out `compare-to`, so any `missing` package fails, not only a new one.
+
 ## GitHub Action
 
 Copy this workflow as it is; it works in public and private repositories:
