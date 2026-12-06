@@ -1057,8 +1057,13 @@ def _fill_simple_data(pkg: Package, data: dict, python: str | None) -> Package:
             if not entries:
                 pkg.error = f"version {pkg.version} not on index"
                 return pkg
-            live_entries = [e for e in entries if _supports_python(e, python, "requires-python")]
-            rejected_entries = [e for e in entries if not _supports_python(e, python, "requires-python")]
+            # A pinned requirement's --hash filters its files too, as on the JSON path (and as pip does). The
+            # ranged branch below already calls _filter_hashes; a pin must not keep a wheel pip would refuse.
+            filtered = _filter_hashes(pkg, entries)
+            if filtered is None:
+                return pkg
+            live_entries = [e for e in filtered if _supports_python(e, python, "requires-python")]
+            rejected_entries = [e for e in filtered if not _supports_python(e, python, "requires-python")]
             pkg.files = [e["filename"] for e in live_entries]
             pkg.yanked = frozenset(e["filename"] for e in live_entries if _is_yanked(e))
             pkg.python_rejected_yanked = frozenset(e["filename"] for e in rejected_entries if _is_yanked(e))

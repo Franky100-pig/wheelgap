@@ -1897,3 +1897,20 @@ def test_shared_range_row_uses_fallback_for_each_python(fake_pypi, fake_simple, 
     main(["pyfallback>=1", "-p", "3.12,3.13", "-t", "linux-x86_64", "--json", *index])
     (row,) = json.loads(capsys.readouterr().out)["packages"]
     assert row["results"] == {"3.12 linux-x86_64": "missing", "3.13 linux-x86_64": "unknown"}
+
+
+@pytest.mark.parametrize("simple", [False, True])
+def test_pinned_requirement_hash_filters_files_as_pip_does(fake_pypi, fake_simple, simple):
+    # A pinned requirement with --hash must leave out the files pip would refuse, on either index. The JSON path
+    # does; a simple index must match it (#953). With only the sdist's hash, both wheels are wheelgap's "missing".
+    pkg = Package("hashpkg", "1.0", origin="requirements.txt", hashes=frozenset({"3" * 64}))
+    if simple:
+        pypi.fill_all([pkg], simple_index="https://private.example/simple")
+    else:
+        pypi.fill(pkg)
+    assert pkg.files == ["hashpkg-1.0.tar.gz"]
+    assert pkg.hash_rejected == dict.fromkeys([HASHPKG_LINUX, HASHPKG_WIN], "its hash isn't listed in requirements.txt")
+    targets = [Target(3, 13, False, "linux-x86_64"), Target(3, 13, False, "win-amd64")]
+    (row,) = check([Source("requirements", [pkg])], targets)
+    assert row.results[targets[0]] is Status.SOURCE  # only the sdist is left: it builds
+    assert row.results[targets[1]] is Status.SOURCE
