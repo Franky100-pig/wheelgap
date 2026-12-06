@@ -29,6 +29,7 @@ from .targets import Target
 RUST = "a Rust toolchain"
 CMAKE = "CMake and a C/C++ compiler"
 COMPILER = "a C/C++ compiler"
+FORTRAN = "a Fortran compiler"
 NEEDS = {
     "maturin": RUST,
     "setuptools-rust": RUST,
@@ -67,6 +68,7 @@ class BuildInfo:
     build_script: bool  # [tool.poetry] build: a script poetry-core runs, which may compile
     has_pyproject: bool = True  # False when no usable [build-system] table was present
     no_compiled_files: bool | None = None  # True only after a clean sdist pass with no compiled files/scripts
+    fortran: bool = False  # True when root meson.build or CMakeLists.txt proves Fortran is required
 
 
 def parse(pyproject: dict | None) -> dict | None:
@@ -111,6 +113,7 @@ def _info(answer: dict | None) -> BuildInfo | None:
         answer["build_script"],
         answer.get("has_pyproject", True),
         answer.get("no_compiled_files"),
+        answer.get("fortran", False),
     )
 
 
@@ -179,7 +182,7 @@ def no_compiled_files(info: BuildInfo, targets: list[Target]) -> bool:
     """Whether a clean sdist pass saw no compiled-language files, extension-building `setup.py` or build hooks, and
     its build table uses only a known plain backend and build tools for `targets`, with no in-tree backend or build
     script."""
-    if info.no_compiled_files is not True or info.backend_path or info.build_script:
+    if info.no_compiled_files is not True or info.backend_path or info.build_script or info.fortran:
         return False
     if info.backend not in PLAIN_BACKENDS:
         return False
@@ -233,12 +236,14 @@ def describe(info: BuildInfo, targets: list[Target]) -> str | None:
         for label in (RUST, CMAKE, COMPILER)
         if (names := needs.get(label))
     ]
+    if info.fortran:
+        items.append(FORTRAN)
     items += dict.fromkeys(others)
     if len(requires) > SHOWN:
         items.append(f"and {len(requires) - SHOWN} more")
     if info.backend_path and info.backend:
         items.append(f"in-tree backend {_clip(info.backend)}")
-    if not any(canonicalize_name(r.name) in NEEDS for r in requires) and _pure(info, requires):
+    if not info.fortran and not any(canonicalize_name(r.name) in NEEDS for r in requires) and _pure(info, requires):
         return f"no compiler ({', '.join(items)})"
     return f"at least {', '.join(items)}" if items else None
 
@@ -246,13 +251,13 @@ def describe(info: BuildInfo, targets: list[Target]) -> str | None:
 @dataclass(frozen=True)
 class SystemPackages:
     """--fix, for a gap with no fix on a Linux target: the distro packages that provide what the sdist's build
-    requirements prove the build needs (describe's needs: RUST, CMAKE, COMPILER). Only what's proven, so "at least":
-    a library the build links to (BLAS, OpenSSL) isn't in [build-system] requires, and isn't named."""
+    requirements and root build files prove the build needs (describe's needs: RUST, CMAKE, COMPILER, FORTRAN).
+    Only what's proven, so "at least": a library the build links to (BLAS, OpenSSL) isn't named."""
 
     distro: str  # "Alpine" (musl), "RHEL or Amazon Linux" (their glibc floors) or "Debian or Ubuntu" (other glibc)
     command: str  # "apk add --no-cache build-base": it runs as it stands in a fresh image
     packages: tuple[str, ...]
-    needs: tuple[str, ...]  # RUST, CMAKE, COMPILER, in that order
+    needs: tuple[str, ...]  # RUST, CMAKE, COMPILER, FORTRAN, in that order
     # Also needed with the distro's own Python (not with the python:* images, which have the headers): Python.h
     distro_python: tuple[str, ...] = ()
 
@@ -272,7 +277,12 @@ _SYSTEM: dict[str, tuple[str, str, dict[str, tuple[str, ...]], tuple[str, ...]]]
     "musl": (
         "Alpine",
         "apk add --no-cache",
-        {COMPILER: ("build-base",), CMAKE: ("cmake", "build-base"), RUST: ("cargo",)},
+        {
+            COMPILER: ("build-base",),
+            CMAKE: ("cmake", "build-base"),
+            RUST: ("cargo",),
+            FORTRAN: ("gfortran",),
+        },
         PYTHON_HEADERS,
     ),
     "dnf": (
@@ -282,13 +292,19 @@ _SYSTEM: dict[str, tuple[str, str, dict[str, tuple[str, ...]], tuple[str, ...]]]
             COMPILER: ("gcc", "gcc-c++", "make"),
             CMAKE: ("cmake", "gcc", "gcc-c++", "make"),
             RUST: ("cargo",),
+            FORTRAN: ("gcc-gfortran",),
         },
         ("python3-devel",),
     ),
     "glibc": (
         "Debian or Ubuntu",
         "apt-get update && apt-get install -y",
-        {COMPILER: ("build-essential",), CMAKE: ("cmake", "build-essential"), RUST: ("cargo",)},
+        {
+            COMPILER: ("build-essential",),
+            CMAKE: ("cmake", "build-essential"),
+            RUST: ("cargo",),
+            FORTRAN: ("gfortran",),
+        },
         PYTHON_HEADERS,
     ),
 }
@@ -315,7 +331,9 @@ def system_packages(info: BuildInfo, target: Target) -> SystemPackages | None:
         return None
     distro, command, by_need, distro_python = _SYSTEM[family]
     found = {NEEDS.get(canonicalize_name(r.name)) for r in requires_for(info, [target])}
-    needs = tuple(need for need in (RUST, CMAKE, COMPILER) if need in found)
+    if info.fortran:  # and a C compiler: f2py's wrappers are C, and Alpine's gfortran doesn't bring musl-dev
+        found |= {FORTRAN} if CMAKE in found else {FORTRAN, COMPILER}
+    needs = tuple(need for need in (RUST, CMAKE, COMPILER, FORTRAN) if need in found)
     if not needs:
         return None
     packages = tuple(dict.fromkeys(p for need in needs for p in by_need[need]))
@@ -437,12 +455,25 @@ def lookup(
             url, sha256 = _locate(release, sdist, phase)
             if url is None:
                 return None
-        pyproject, sdist_pure, verified = pypi.fetch_sdist_inspect(url, sha256, phase.deadline, phase.timeout())
+        pyproject, sdist_pure, sdist_fortran, verified = pypi.fetch_sdist_build(
+            url, sha256, phase.deadline, phase.timeout()
+        )
         sdist_pure = _pyproject_pure(pyproject, sdist_pure)
         answer = parse(pyproject)
         if answer is not None:
             if sdist_pure is not None:
                 answer["no_compiled_files"] = sdist_pure
+            if sdist_fortran:
+                answer["fortran"] = True
+        elif sdist_fortran and (not isinstance(pyproject, dict) or "build-system" not in pyproject):
+            answer = {
+                "requires": [],
+                "backend": None,
+                "backend_path": False,
+                "build_script": False,
+                "has_pyproject": False,
+                "fortran": True,
+            }
         elif sdist_pure is True and (not isinstance(pyproject, dict) or "build-system" not in pyproject):
             answer = {
                 "requires": [],

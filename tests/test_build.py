@@ -1833,3 +1833,356 @@ def test_explain_build_lab_wins_over_static_pure_note(capsys, tmp_path, fake_fil
     )
     assert "build lab (2026-11-20, ubuntu-24.04, Python 3.13.1): builds in 12 s as pure Python" in out
     assert "no compiled-language files in the sdist" not in out
+
+
+# Fortran compiler detection (Part of #740)
+
+MESON_PYPROJECT = b'[build-system]\nrequires = ["meson-python", "cython"]\nbuild-backend = "mesonpy"\n'
+
+
+@pytest.mark.parametrize(
+    ("members", "expected"),
+    [
+        ([member("pkg-1.0/meson.build", b"project('scipy', 'c', 'cpp', 'cython', 'fortran')\n")], True),
+        ([member("pkg-1.0/meson.build", b"project('pkg', ['c', 'fortran'], version: '1.0')\n")], True),
+        ([member("pkg-1.0/meson.build", b"project('pkg', 'c')\nadd_languages('fortran')\n")], True),
+        ([member("pkg-1.0/meson.build", b"project('pkg', 'c')\nadd_languages('fortran', required: true)\n")], True),
+        ([member("pkg-1.0/meson.build", b"project('pkg', 'c')\nadd_languages('fortran', required: false)\n")], False),
+        (
+            [
+                member(
+                    "pkg-1.0/meson.build",
+                    b"project('pkg', 'c')\nadd_languages('fortran', required: get_option('fortran'))\n",
+                )
+            ],
+            False,
+        ),
+        ([member("pkg-1.0/meson.build", b"project('pkg', 'c') # 'fortran'\n# add_languages('fortran')\n")], False),
+        ([member("pkg-1.0/meson.build", b"project('fortran', 'c')\n")], False),
+        (
+            [
+                member("pkg-1.0/meson.build", b"project('pkg', 'fortran')\n"),
+                member("pkg-1.0/meson.build", b"project('pkg', 'c')\n"),
+            ],
+            False,
+        ),
+        ([member("pkg-1.0/CMakeLists.txt", b"project(foo LANGUAGES C Fortran)\n")], True),
+        ([member("pkg-1.0/CMakeLists.txt", b"project(foo C Fortran)\n")], True),
+        ([member("pkg-1.0/CMakeLists.txt", b"project(foo LANGUAGES C)\nenable_language(Fortran)\n")], True),
+        ([member("pkg-1.0/CMakeLists.txt", b"project(foo LANGUAGES C)\nenable_language(Fortran OPTIONAL)\n")], False),
+        ([member("pkg-1.0/CMakeLists.txt", b"project(fortran LANGUAGES C)\n")], False),
+        (
+            [
+                member(
+                    "pkg-1.0/CMakeLists.txt",
+                    b'project(foo VERSION 1.0 DESCRIPTION "Fortran wrapper" LANGUAGES C)\n',
+                )
+            ],
+            False,
+        ),
+        ([member("pkg-1.0/CMakeLists.txt", b"# enable_language(Fortran)\nproject(foo LANGUAGES C)\n")], False),
+        # Calls inside string literals must not trigger Fortran detection.
+        (
+            [
+                member(
+                    "pkg-1.0/CMakeLists.txt",
+                    b"project(pkg LANGUAGES C)\n"
+                    b'message(STATUS "To build with Fortran, call enable_language(Fortran)")\n',
+                )
+            ],
+            False,
+        ),
+        (
+            [
+                member(
+                    "pkg-1.0/meson.build",
+                    b"project('pkg', 'c')\nmessage(\"use add_languages('fortran') if needed\")\n",
+                )
+            ],
+            False,
+        ),
+        (
+            [
+                member(
+                    "pkg-1.0/meson.build",
+                    b"project('pkg', 'c')\nmsg = '''\nadd_languages('fortran')\n'''\n",
+                )
+            ],
+            False,
+        ),
+        # Conditional calls inside if/endif blocks do not prove Fortran is unconditionally required.
+        (
+            [
+                member(
+                    "pkg-1.0/CMakeLists.txt",
+                    b"project(pkg LANGUAGES C)\nif(ENABLE_FORTRAN)\n  enable_language(Fortran)\nendif()\n",
+                )
+            ],
+            False,
+        ),
+        (
+            [
+                member(
+                    "pkg-1.0/meson.build",
+                    b"project('pkg', 'c')\nif get_option('use_fortran')\n  add_languages('fortran')\nendif\n",
+                )
+            ],
+            False,
+        ),
+        # Top-level call after a closed if/endif block still counts.
+        (
+            [
+                member(
+                    "pkg-1.0/CMakeLists.txt",
+                    b"project(pkg LANGUAGES C)\nif(A)\n  message(STATUS hi)\nendif()\nenable_language(Fortran)\n",
+                )
+            ],
+            True,
+        ),
+        (
+            [
+                member(
+                    "pkg-1.0/meson.build",
+                    b"project('pkg', 'c')\nif cond\n  x = 1\nendif\nadd_languages('fortran')\n",
+                )
+            ],
+            True,
+        ),
+        # CMake bracket comments, bracket arguments, and single quotes (not string delimiters in CMake).
+        (
+            [member("pkg-1.0/CMakeLists.txt", b"project(pkg LANGUAGES C)\n#[[\nenable_language(Fortran)\n]]\n")],
+            False,
+        ),
+        (
+            [
+                member(
+                    "pkg-1.0/CMakeLists.txt",
+                    b"project(pkg LANGUAGES C)\n#[=[\nproject(foo LANGUAGES Fortran)\n]=]\n",
+                )
+            ],
+            False,
+        ),
+        (
+            [
+                member(
+                    "pkg-1.0/CMakeLists.txt",
+                    b"project(pkg LANGUAGES C)\nmessage([=[enable_language(Fortran)]=])\n",
+                )
+            ],
+            False,
+        ),
+        (
+            [
+                member(
+                    "pkg-1.0/CMakeLists.txt",
+                    b"set(a foo'bar) # it's enable_language(Fortran)\nproject(pkg LANGUAGES C)\n",
+                )
+            ],
+            False,
+        ),
+        # CMake multiline double-quoted string with `#` and Meson triple-quoted string with `'`.
+        (
+            [
+                member(
+                    "pkg-1.0/CMakeLists.txt",
+                    b'project(pkg\n  DESCRIPTION "Line 1\n  # Line 2"\n  LANGUAGES Fortran)\n',
+                )
+            ],
+            True,
+        ),
+        (
+            [
+                member(
+                    "pkg-1.0/meson.build", b"project('pkg', 'c', license: '''It's (MIT)''')\nadd_languages('fortran')\n"
+                )
+            ],
+            True,
+        ),
+        # A .f90 file alone (e.g. numpy's f2py tests) does not prove Fortran is required to build.
+        ([member("pkg-1.0/pyproject.toml", SETUPTOOLS), member("pkg-1.0/pkg/test_f2py.f90", b"")], False),
+    ],
+)
+def test_fetch_sdist_build_fortran_detection(tmp_path, fake_files, members, expected):
+    fake_files.files["pkg-1.0.tar.gz"] = sdist(tmp_path, *members)
+    _, _, needs_fortran, _ = pypi.fetch_sdist_build("https://files.example/pkg-1.0.tar.gz")
+    assert needs_fortran is expected
+
+
+@pytest.mark.parametrize(
+    ("requires", "targets", "distro", "command", "needs"),
+    [
+        (
+            ["meson-python", "cython"],
+            MUSL,
+            "Alpine",
+            f"{APK} build-base gfortran",
+            (build.COMPILER, build.FORTRAN),
+        ),
+        (
+            ["meson-python", "cython"],
+            LINUX,
+            "Debian or Ubuntu",
+            f"{APT} build-essential gfortran",
+            (build.COMPILER, build.FORTRAN),
+        ),
+        (
+            ["meson-python", "cython"],
+            RHEL8,
+            "RHEL or Amazon Linux",
+            f"{DNF} gcc gcc-c++ make gcc-gfortran",
+            (build.COMPILER, build.FORTRAN),
+        ),
+        (
+            ["meson-python", "cython"],
+            RHEL9,
+            "RHEL or Amazon Linux",
+            f"{DNF} gcc gcc-c++ make gcc-gfortran",
+            (build.COMPILER, build.FORTRAN),
+        ),
+        (
+            ["scikit-build-core"],
+            LINUX,
+            "Debian or Ubuntu",
+            f"{APT} cmake build-essential gfortran",
+            (build.CMAKE, build.FORTRAN),
+        ),
+        (
+            ["setuptools"],
+            MUSL,
+            "Alpine",
+            f"{APK} build-base gfortran",
+            (build.COMPILER, build.FORTRAN),
+        ),
+        (
+            ["setuptools"],
+            LINUX,
+            "Debian or Ubuntu",
+            f"{APT} build-essential gfortran",
+            (build.COMPILER, build.FORTRAN),
+        ),
+        (
+            ["setuptools"],
+            RHEL8,
+            "RHEL or Amazon Linux",
+            f"{DNF} gcc gcc-c++ make gcc-gfortran",
+            (build.COMPILER, build.FORTRAN),
+        ),
+    ],
+)
+def test_system_packages_with_fortran(requires, targets, distro, command, needs):
+    (target,) = targets
+    bi = build.BuildInfo(tuple(build.Requirement(r) for r in requires), None, False, False, fortran=True)
+    found = build.system_packages(bi, target)
+    assert found is not None
+    assert (found.distro, found.command, found.needs) == (distro, command, needs)
+
+
+@pytest.mark.parametrize("platform", ["win-amd64", "macos-arm64"])
+def test_system_packages_fortran_non_linux_is_none(platform):
+    (target,) = build_targets(["3.13"], [platform])
+    bi = build.BuildInfo((build.Requirement("meson-python"),), "mesonpy", False, False, fortran=True)
+    assert build.system_packages(bi, target) is None
+
+
+def test_describe_with_fortran():
+    bi = build.BuildInfo((build.Requirement("meson-python>=0.15"),), "mesonpy", False, False, fortran=True)
+    assert describe(bi, LINUX) == "at least a C/C++ compiler (meson-python>=0.15), a Fortran compiler"
+    # Even with a pure backend, fortran=True must never claim "no compiler".
+    pure_bi = build.BuildInfo((build.Requirement("flit-core"),), "flit_core.buildapi", False, False, fortran=True)
+    assert describe(pure_bi, LINUX) == "at least a Fortran compiler, flit-core"
+    assert not build.no_compiled_files(
+        build.BuildInfo((), None, False, False, no_compiled_files=True, fortran=True), LINUX
+    )
+
+
+def test_cli_explain_and_fix_with_fortran_sdist(capsys, tmp_path, fake_pypi, fake_files):
+    data = sdist(
+        tmp_path,
+        member("nowheels-0.9/pyproject.toml", MESON_PYPROJECT),
+        member("nowheels-0.9/meson.build", b"project('nowheels', 'c', 'cpp', 'fortran')\n"),
+        name="nowheels-0.9.tar.gz",
+    )
+    fake_files.files["nowheels-0.9.tar.gz"] = data
+    lock = uv_lock(tmp_path, sha256=sha(data))
+
+    _, out, _ = run(capsys, lock, *TARGETS, "--explain", "--build-info")
+    assert "  build needs: at least a C/C++ compiler (meson-python, cython), a Fortran compiler" in out
+
+    # Cached answer round-trips with fortran=True and no further download.
+    fake_files.calls.clear()
+    _, cached, _ = run(capsys, lock, *TARGETS, "--explain", "--build-info")
+    assert fake_files.calls == []
+    assert cached == out
+
+    _, out, _ = run(capsys, lock, *FIX_TARGETS, "--build-info")
+    assert (
+        "    to build it from source on linux-x86_64, it needs at least a C/C++ compiler and a Fortran compiler: "
+        f"{APT} build-essential gfortran on Debian or Ubuntu ({HEADERS}); {TOOLS_ONLY}"
+    ) in out
+    assert (
+        "    to build it from source on musl-x86_64, it needs at least a C/C++ compiler and a Fortran compiler: "
+        f"{APK} build-base gfortran on Alpine ({HEADERS}); {TOOLS_ONLY}"
+    ) in out
+
+    _, out_json, _ = run(capsys, lock, *FIX_TARGETS, "--build-info", "--json")
+    fixes = json.loads(out_json)["packages"][0]["fix"]
+    assert fixes["linux-x86_64"]["build_packages"] == {
+        "distro": "Debian or Ubuntu",
+        "command": f"{APT} build-essential gfortran",
+        "packages": ["build-essential", "gfortran"],
+        "needs": ["a C/C++ compiler", "a Fortran compiler"],
+        "distro_python": ["python3-dev"],
+    }
+    assert fixes["musl-x86_64"]["build_packages"] == {
+        "distro": "Alpine",
+        "command": f"{APK} build-base gfortran",
+        "packages": ["build-base", "gfortran"],
+        "needs": ["a C/C++ compiler", "a Fortran compiler"],
+        "distro_python": ["python3-dev"],
+    }
+    assert fixes["win-amd64"]["build_packages"] is None
+
+    _, out_md, _ = run(capsys, lock, *FIX_TARGETS, "--distro", "rhel-8", "--build-info", "--markdown")
+    assert (
+        "to build it from source on linux-x86_64, it needs at least a C/C++ compiler and a Fortran compiler: "
+        f"`{DNF} gcc gcc-c++ make gcc-gfortran` on RHEL or Amazon Linux "
+        f"(and `python3.13-devel` with the distro's own Python); {TOOLS_ONLY}"
+    ) in out_md
+
+
+def test_cache_roundtrip_fortran():
+    answer = {
+        "requires": ["meson-python"],
+        "backend": "mesonpy",
+        "backend_path": False,
+        "build_script": False,
+        "fortran": True,
+    }
+    cache.save_build(PYPI, "scipy", "1.14.0", "a" * 64, answer)
+    loaded = cache.load_build(PYPI, "scipy", "1.14.0", "a" * 64)
+    assert loaded == {"answer": answer}
+    bi = build._info(loaded["answer"])
+    assert bi is not None and bi.fortran is True
+
+
+@pytest.mark.parametrize(
+    "build_file",
+    [
+        member("x-1.0/meson.build", b"project('x', 'c', 'fortran')\n"),
+        member("x-1.0/CMakeLists.txt", b"project(x LANGUAGES C Fortran)\n"),
+    ],
+)
+def test_lookup_finds_fortran_without_a_build_system_table(tmp_path, fake_files, build_file):
+    # A setup.py-only sdist, with no pyproject.toml: the root build file still proves a Fortran compiler.
+    data = x_sdist(tmp_path, member("x-1.0/setup.py", b"setup(ext_modules=[])\n"), build_file)
+    fake_files.files["x-1.0.tar.gz"] = data
+    p = pkg(sha256=sha(data))
+    found = build.lookup(p, LOCK, phase(), write_cache=True)
+    assert found is not None and found.fortran is True and found.has_pyproject is False
+    assert cache.load_build(PYPI, "x", "1.0", sha(data))["answer"]["fortran"] is True
+    calls = len(fake_files.calls)
+    assert build.lookup(p, LOCK, phase(), read_cache=True) == found
+    assert len(fake_files.calls) == calls  # from the cache
+    # --fix names the C compiler with it: f2py's wrappers are C, and Alpine's gfortran doesn't bring musl-dev.
+    packages = build.system_packages(found, MUSL[0])
+    assert packages is not None and packages.command == f"{APK} build-base gfortran"

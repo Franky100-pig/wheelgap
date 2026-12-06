@@ -219,10 +219,12 @@ rpds-py 0.27.0 on musl-armv7l: ● source
 ```
 
 - `maturin` and `setuptools-rust` mean a Rust toolchain; `scikit-build-core`, `scikit-build` and `cmake` mean CMake
-  and a C/C++ compiler; `Cython` and `meson-python` mean a C/C++ compiler. Every other requirement is listed by name
-  and version range (`at least a C/C++ compiler (cython>=3.0), setuptools, wheel`), since wheelgap can't tell what it
-  implies. A requirement with an environment marker counts only if the marker holds on one of the targets that build
-  it. At most 50 requirements are shown (then `and N more`), each cut to 200 characters.
+  and a C/C++ compiler; `Cython` and `meson-python` mean a C/C++ compiler. A root `meson.build` that declares Fortran
+  in `project(...)` or a required `add_languages('fortran')`, or a root `CMakeLists.txt` that declares `Fortran` in
+  `project(...)` or a non-`OPTIONAL` `enable_language(Fortran)`, adds `a Fortran compiler`. Every other requirement is
+  listed by name and version range (`at least a C/C++ compiler (cython>=3.0), setuptools, wheel`), since wheelgap can't
+  tell what it implies. A requirement with an environment marker counts only if the marker holds on one of the targets
+  that build it. At most 50 requirements are shown (then `and N more`), each cut to 200 characters.
 - `no compiler` is only said for a `build-backend` that can't run one, named in `requires` from an index:
   `flit_core.buildapi` (from `flit-core` or `flit`), `flit.buildapi` (from `flit`), or `poetry.core.masonry.api`
   (from `poetry-core`, without a `build` script). Without a `build-backend`, pip uses setuptools, which can compile
@@ -239,7 +241,8 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   unless `--notes` already has a build lab verdict or `no compiler` already applies. A `.zip` or refused sdist says
   nothing, and `source` stays `source`.
 - With `--fix`, a gap with no fix on a Linux target that builds from source also says which distro packages provide
-  those needs (only a Rust toolchain, CMake and a C/C++ compiler are mapped; `--explain` isn't needed for this):
+  those needs (only a Rust toolchain, CMake, a C/C++ compiler and a Fortran compiler are mapped, and a Fortran
+  compiler comes with a C/C++ compiler, since f2py's wrappers are C; `--explain` isn't needed for this):
 
   ```text
   No fix yet:
@@ -247,13 +250,14 @@ rpds-py 0.27.0 on musl-armv7l: ● source
       to build it from source on musl-armv7l, it needs at least a C/C++ compiler: apk add --no-cache build-base on Alpine (and python3-dev with the distro's own Python); these are build tools only: libraries the package links against (e.g. libxml2 and libxslt for lxml) aren't named
   ```
 
-  `musl-*` targets get Alpine's `apk add --no-cache` (`build-base`, `cmake`, `cargo`). x86_64, aarch64, ppc64le and
-  s390x `linux-*` targets at glibc 2.28 or 2.34 (`--distro rhel-8`, `rhel-9`, `rocky-8`/`9`, `alma-8`/`9`,
+  `musl-*` targets get Alpine's `apk add --no-cache` (`build-base`, `cmake`, `cargo`, `gfortran`). x86_64, aarch64,
+  ppc64le and s390x `linux-*` targets at glibc 2.28 or 2.34 (`--distro rhel-8`, `rhel-9`, `rocky-8`/`9`, `alma-8`/`9`,
   `amazonlinux-2023`, or `--glibc 2.28`/`2.34`) get RHEL's and Amazon Linux's `dnf install -y` (`gcc`, `gcc-c++`,
-  `make`, `cmake`, `cargo`; the `-minimal` images have `microdnf` instead). That's a guess from the glibc floor, so a
-  Debian 10 target at 2.28 gets it too. Other `linux-*` targets get Debian's and Ubuntu's `apt-get update && apt-get
-  install -y` (`build-essential`, `cmake`, `cargo`), so the command runs as it stands in a fresh image such as
-  `python:3.13-slim`, which has no apt package lists. The `python:*` images already have the Python headers; the
+  `make`, `cmake`, `cargo`, `gcc-gfortran`; the `-minimal` images have `microdnf` instead). That's a guess from the
+  glibc floor, so a Debian 10 target at 2.28 gets it too. Other `linux-*` targets get Debian's and Ubuntu's `apt-get
+  update && apt-get install -y` (`build-essential`, `cmake`, `cargo`, `gfortran`), so the command runs as it stands in
+  a fresh image such as `python:3.13-slim`, which has no apt package lists. The `python:*` images already have the
+  Python headers; the
   distro's own Python needs `python3-dev` (on RHEL and Amazon Linux, `python3-devel` for the default python3 and the
   target Python's own package, such as `python3.12-devel`, otherwise), which is named for a Rust build too, since
   one can compile C through cffi as well (cryptography does). A distro's

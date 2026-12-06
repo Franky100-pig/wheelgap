@@ -574,6 +574,7 @@ _SETUP_DYNAMIC = re.compile(
 # Build hooks Hatch and PDM run from the sdist's root, and hatch.toml's build hooks, which may compile.
 _ROOT_HOOKS = frozenset({"hatch_build.py", "pdm_build.py", "hatch.toml"})
 _sdist_pure: ContextVar[list[bool | None] | None] = ContextVar("_sdist_pure", default=None)
+_sdist_fortran: ContextVar[list[bool] | None] = ContextVar("_sdist_fortran", default=None)
 _HEADER_TYPES = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE, tarfile.XGLTYPE, b"X")
 _MEMBER_TYPES = (
     *(tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.CONTTYPE, tarfile.DIRTYPE),
@@ -681,6 +682,23 @@ def _fold_name(part: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", part.casefold()) if unicodedata.category(c) != "Cf")
 
 
+# Root build files that may prove a Fortran compiler, by lower-cased name.
+_ROOT_BUILD_FILES = {"meson.build": "meson.build", "cmakelists.txt": "CMakeLists.txt"}
+
+
+def _keep_root_file(
+    tar: tarfile.TarFile, member: tarfile.TarInfo, rest: str, name: str, kept: dict[str, bytes | None]
+) -> None:
+    """Keep root file `name`'s content in `kept`, or None when it may not be what the build reads: not a plain file
+    named exactly so, bigger than SETUP_PY_MAX_BYTES, or a second copy with other content."""
+    if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or rest != name or member.size > SETUP_PY_MAX_BYTES:
+        kept[name] = None
+        return
+    f = tar.extractfile(member)
+    data = f.read() if f else b""
+    kept[name] = None if name in kept and kept[name] != data else data
+
+
 def _root_pyproject(stream: _Limited) -> bytes | None:
     """The pyproject.toml pip finds at the root of the unpacked sdist, read from an uncompressed tar stream, or None.
 
@@ -710,6 +728,7 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
     found: bytes | None = None
     compiled = setup_uncertain = False
     setup_data: bytes | None = None
+    build_files: dict[str, bytes | None] = {}  # root meson.build and CMakeLists.txt (see _keep_root_file)
     with tarfile.open(fileobj=stream, mode="r|", tarinfo=_TarInfo, encoding="utf-8") as tar:  # type: ignore[call-overload]
         while (member := tar.next()) is not None:
             tar.members.clear()  # stream mode keeps every header otherwise
@@ -808,6 +827,8 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
                             setup_uncertain = True
                         else:
                             setup_data = data
+                if (build_file := _ROOT_BUILD_FILES.get(path)) is not None:
+                    _keep_root_file(tar, member, rest, build_file, build_files)
             if path != "pyproject.toml":
                 continue
             if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or rest != "pyproject.toml":
@@ -834,6 +855,12 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
             pure = None
     if (box := _sdist_pure.get()) is not None:
         box.append(pure)
+    meson, cmake = build_files.get("meson.build"), build_files.get("CMakeLists.txt")
+    needs_fortran = (meson is not None and _meson_needs_fortran(meson.decode("utf-8", "replace"))) or (
+        cmake is not None and _cmake_needs_fortran(cmake.decode("utf-8", "replace"))
+    )
+    if (fbox := _sdist_fortran.get()) is not None:
+        fbox.append(needs_fortran)
     return found
 
 
@@ -865,11 +892,351 @@ def _setup_py_pure(text: str) -> bool | None:
     return True
 
 
-def fetch_sdist_inspect(
+_MESON_KW = re.compile(r"^\s*([A-Za-z_]\w*)\s*:(.*)$", re.DOTALL)
+_MESON_FORTRAN_LITERAL = re.compile(r"""(?:'fortran'|"fortran")""", re.IGNORECASE)
+_CMAKE_PROJECT_NON_LANG_KW = frozenset({"version", "compat_version", "description", "homepage_url", "spdx_license"})
+
+
+def _meson_skip_string(text: str, i: int) -> int:
+    """Advance past a Meson string literal starting at `text[i]` (`'''...'''`, `'...'`, or `"..."`)."""
+    n = len(text)
+    if text.startswith("'''", i):
+        end = text.find("'''", i + 3)
+        return n if end == -1 else end + 3
+    quote = text[i]
+    i += 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1
+        if ch == "\n":
+            return i
+        i += 1
+    return n
+
+
+def _meson_read_call_args(text: str, start: int) -> tuple[str | None, int]:
+    """Read balanced `(...)` arguments starting right after `(` in Meson, stripping `#` comments outside strings."""
+    n = len(text)
+    i = start
+    seg = start
+    depth = 1
+    chunks: list[str] = []
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            i = _meson_skip_string(text, i)
+            continue
+        if ch == "#":
+            chunks.append(text[seg:i])
+            nl = text.find("\n", i + 1)
+            i = n if nl == -1 else nl
+            seg = i
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                chunks.append(text[seg:i])
+                return "".join(chunks), i + 1
+        i += 1
+    return None, n
+
+
+def _meson_calls(text: str) -> list[tuple[str, str]]:
+    """Top-level (outside `if`/`endif` blocks, strings, and comments) `project` / `add_languages` calls in Meson."""
+    n = len(text)
+    i = 0
+    paren_depth = 0
+    if_depth = 0
+    prev_non_ws = ""
+    calls: list[tuple[str, str]] = []
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            i = _meson_skip_string(text, i)
+            prev_non_ws = ch
+            continue
+        if ch == "#":
+            nl = text.find("\n", i + 1)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch.isspace():
+            i += 1
+            continue
+        if ch in "([{":
+            paren_depth += 1
+            prev_non_ws = ch
+            i += 1
+            continue
+        if ch in ")]}":
+            paren_depth = max(0, paren_depth - 1)
+            prev_non_ws = ch
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            ident = text[i:j]
+            if paren_depth == 0 and prev_non_ws != ".":
+                if ident == "if":
+                    if_depth += 1
+                elif ident == "endif":
+                    if_depth = max(0, if_depth - 1)
+                elif if_depth == 0 and ident in ("project", "add_languages"):
+                    k = j
+                    while k < n and text[k] in " \t\r\n":
+                        k += 1
+                    if k < n and text[k] == "(":
+                        args, next_i = _meson_read_call_args(text, k + 1)
+                        if args is not None:
+                            calls.append((ident, args))
+                        i = next_i
+                        prev_non_ws = ")"
+                        continue
+            prev_non_ws = ident[-1]
+            i = j
+            continue
+        prev_non_ws = ch
+        i += 1
+    return calls
+
+
+def _split_top_level(args: str) -> list[str]:
+    """Split a Meson argument list on top-level commas, respecting quotes (`'''...'''`, `'...'`) and nested brackets."""
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    i = 0
+    n = len(args)
+    while i < n:
+        ch = args[i]
+        if ch in ("'", '"'):
+            i = _meson_skip_string(args, i)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(args[start:i].strip())
+            start = i + 1
+        i += 1
+    tail = args[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _meson_arg_has_fortran(arg: str) -> bool:
+    """Whether a Meson positional language argument (string or list of strings) names `'fortran'`."""
+    s = arg.strip()
+    if _MESON_FORTRAN_LITERAL.fullmatch(s):
+        return True
+    if s.startswith("[") and s.endswith("]"):
+        return any(_MESON_FORTRAN_LITERAL.fullmatch(item.strip()) for item in _split_top_level(s[1:-1]))
+    return False
+
+
+def _meson_needs_fortran(text: str) -> bool:
+    """True only when a root meson.build proves Fortran is required via top-level `project(...)` or required
+    `add_languages(...)`."""
+    for name, args in _meson_calls(text):
+        if name == "project":
+            # Argument 0 is the project name; subsequent positional arguments are languages.
+            for arg in _split_top_level(args)[1:]:
+                if _MESON_KW.match(arg):
+                    continue
+                if _meson_arg_has_fortran(arg):
+                    return True
+        elif name == "add_languages":
+            has_fortran = False
+            required: str | None = None
+            for arg in _split_top_level(args):
+                if m := _MESON_KW.match(arg):
+                    if m.group(1) == "required":
+                        required = m.group(2).strip().lower()
+                elif _meson_arg_has_fortran(arg):
+                    has_fortran = True
+            if has_fortran and (required is None or required == "true"):
+                return True
+    return False
+
+
+def _cmake_bracket_end(text: str, i: int) -> int | None:
+    """If `text[i:]` starts a CMake bracket (`[=*[`), return the index right after its matching `]=*]`, else None."""
+    n = len(text)
+    if i >= n or text[i] != "[":
+        return None
+    j = i + 1
+    while j < n and text[j] == "=":
+        j += 1
+    if j >= n or text[j] != "[":
+        return None
+    closing = "]" + ("=" * (j - i - 1)) + "]"
+    end = text.find(closing, j + 1)
+    return n if end == -1 else end + len(closing)
+
+
+def _cmake_skip_quoted(text: str, i: int) -> int:
+    """Advance past a CMake double-quoted string starting at `text[i] == '"'` (multiline, respecting `\\` escapes)."""
+    n = len(text)
+    i += 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == '"':
+            return i + 1
+        i += 1
+    return n
+
+
+def _cmake_read_call_tokens(text: str, start: int) -> tuple[list[str] | None, int]:
+    """Read tokens inside a balanced CMake `(...)` call starting right after `(`, skipping comments."""
+    n = len(text)
+    i = start
+    depth = 1
+    tokens: list[str] = []
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "#":
+            bracket_end = _cmake_bracket_end(text, i + 1)
+            if bracket_end is not None:
+                i = bracket_end
+            else:
+                nl = text.find("\n", i + 1)
+                i = n if nl == -1 else nl + 1
+            continue
+        if ch == '"':
+            end = _cmake_skip_quoted(text, i)
+            if end <= n and end > i + 1 and text[end - 1] == '"':
+                tokens.append(text[i + 1 : end - 1])
+            else:
+                tokens.append(text[i + 1 : end])
+            i = end
+            continue
+        if ch == "[":
+            bracket_end = _cmake_bracket_end(text, i)
+            if bracket_end is not None:
+                tokens.append(text[i:bracket_end])
+                i = bracket_end
+                continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth -= 1
+            if depth == 0:
+                return tokens, i + 1
+            i += 1
+            continue
+        # Unquoted argument (`'` is not a string delimiter in CMake).
+        j = i
+        while j < n and not text[j].isspace() and text[j] not in '()"#':
+            if text[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            j += 1
+        if j == i:
+            j = i + 1
+        tokens.append(text[i:j])
+        i = j
+    return None, n
+
+
+def _cmake_calls(text: str) -> list[tuple[str, list[str]]]:
+    """Top-level (outside `if`/`endif` blocks, strings, and comments) `project` / `enable_language` calls in CMake."""
+    n = len(text)
+    i = 0
+    if_depth = 0
+    calls: list[tuple[str, list[str]]] = []
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "#":
+            bracket_end = _cmake_bracket_end(text, i + 1)
+            if bracket_end is not None:
+                i = bracket_end
+            else:
+                nl = text.find("\n", i + 1)
+                i = n if nl == -1 else nl + 1
+            continue
+        if ch == '"':
+            i = _cmake_skip_quoted(text, i)
+            continue
+        if ch == "[":
+            bracket_end = _cmake_bracket_end(text, i)
+            if bracket_end is not None:
+                i = bracket_end
+                continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            cmd = text[i:j].lower()
+            k = j
+            while k < n and text[k] in " \t":
+                k += 1
+            if k < n and text[k] == "(":
+                tokens, next_i = _cmake_read_call_tokens(text, k + 1)
+                if tokens is not None:
+                    if cmd == "if":
+                        if_depth += 1
+                    elif cmd == "endif":
+                        if_depth = max(0, if_depth - 1)
+                    elif if_depth == 0 and cmd in ("project", "enable_language"):
+                        calls.append((cmd, tokens))
+                i = next_i
+                continue
+            i = j
+            continue
+        i += 1
+    return calls
+
+
+def _cmake_needs_fortran(text: str) -> bool:
+    """True only when a root CMakeLists.txt proves Fortran is required via top-level `project(...)` or non-OPTIONAL
+    `enable_language(...)`."""
+    for cmd, tokens in _cmake_calls(text):
+        if cmd == "project":
+            # Token 0 is the project name; languages follow (legacy form) before any keyword or after LANGUAGES.
+            in_languages = True
+            for tok in tokens[1:]:
+                low = tok.lower()
+                if low == "languages":
+                    in_languages = True
+                    continue
+                if low in _CMAKE_PROJECT_NON_LANG_KW:
+                    in_languages = False
+                    continue
+                if in_languages and low == "fortran":
+                    return True
+        elif cmd == "enable_language":
+            lowered = [tok.lower() for tok in tokens]
+            if "fortran" in lowered and "optional" not in lowered:
+                return True
+    return False
+
+
+def fetch_sdist_build(
     url: str, sha256: str | None = None, deadline: float | None = None, timeout: float = 10.0
-) -> tuple[dict | None, bool | None, bool]:
+) -> tuple[dict | None, bool | None, bool, bool]:
     """(parsed pyproject.toml at the root of the .tar.gz sdist or None, whether a clean tar pass saw no compiled-
-    language files or extension-building `setup.py` or None if uncertain, whether the download matched `sha256`).
+    language files or extension-building `setup.py` or None if uncertain, whether a root `meson.build` or
+    `CMakeLists.txt` proves a Fortran compiler is required, whether the download matched `sha256`).
 
     The whole sdist is streamed in memory, never to disk, and hashed to the end before any answer counts. Raises
     SdistRefused for no answer (see _root_pyproject, and the SDIST_MAX_* caps), SdistHashMismatch,
@@ -883,7 +1250,7 @@ def fetch_sdist_inspect(
     if deadline is not None:
         timeout = max(0.1, min(timeout, deadline - _clock()))
 
-    def read(resp) -> tuple[tuple[bytes | None, bool | None], bool]:
+    def read(resp) -> tuple[tuple[bytes | None, bool | None, bool], bool]:
         headers = getattr(resp, "headers", None)
         declared = headers.get("Content-Length", "") if headers is not None else ""
         if declared.isdigit() and int(declared) > SDIST_MAX_BYTES:
@@ -892,13 +1259,19 @@ def fetch_sdist_inspect(
         digest = hashlib.sha256()
         packed = _Limited(resp, SDIST_MAX_BYTES, deadline, digest)
         refused: SdistRefused | None = None
-        inspected: tuple[bytes | None, bool | None] = (None, None)
+        inspected: tuple[bytes | None, bool | None, bool] = (None, None, False)
         pure_box: list[bool | None] = []
+        fortran_box: list[bool] = []
         token = _sdist_pure.set(pure_box)
+        ftoken = _sdist_fortran.set(fortran_box)
         try:
             with gzip.GzipFile(fileobj=packed, mode="rb") as unpacked:  # type: ignore[call-overload]
                 raw = _root_pyproject(_Limited(unpacked, SDIST_MAX_UNPACKED, deadline))
-                inspected = (raw, pure_box[0] if pure_box else None)
+                inspected = (
+                    raw,
+                    pure_box[0] if pure_box else None,
+                    fortran_box[0] if fortran_box else False,
+                )
         except SdistRefused as e:
             refused = e
         except (tarfile.TarError, gzip.BadGzipFile, zlib.error) as e:
@@ -907,6 +1280,7 @@ def fetch_sdist_inspect(
             refused = SdistRefused(type(e).__name__)
         finally:
             _sdist_pure.reset(token)
+            _sdist_fortran.reset(ftoken)
         if sha256 is None:  # nothing to check the bytes against: an answer, but not one to keep
             if refused is not None:
                 raise refused
@@ -921,13 +1295,30 @@ def fetch_sdist_inspect(
         return inspected, True
 
     with _deadline_watch(deadline):
-        (raw, pure), verified = _request(req, timeout, 1, read)
+        (raw, pure, needs_fortran), verified = _request(req, timeout, 1, read)
     if raw is None:
-        return None, pure, verified
+        return None, pure, needs_fortran, verified
     try:  # as pip reads it: UTF-8 text with universal newlines
-        return tomllib.loads(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")), pure, verified
+        return (
+            tomllib.loads(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")),
+            pure,
+            needs_fortran,
+            verified,
+        )
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         raise SdistRefused(f"invalid pyproject.toml ({type(e).__name__})", verified) from None
+
+
+def fetch_sdist_inspect(
+    url: str, sha256: str | None = None, deadline: float | None = None, timeout: float = 10.0
+) -> tuple[dict | None, bool | None, bool]:
+    """(parsed pyproject.toml at the root of the .tar.gz sdist or None, whether a clean tar pass saw no compiled-
+    language files or extension-building `setup.py` or None if uncertain, whether the download matched `sha256`).
+
+    See `fetch_sdist_build` for streaming caps, hash verification, and exceptions.
+    """
+    pyproject, pure, _, verified = fetch_sdist_build(url, sha256, deadline, timeout)
+    return pyproject, pure, verified
 
 
 def fetch_sdist_pyproject(

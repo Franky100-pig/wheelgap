@@ -3323,6 +3323,60 @@ def test_explain_install_failure_build_packages_rhel_dnf(fake_pypi, fake_files, 
     }
 
 
+def test_explain_install_failure_build_packages_fortran(fake_pypi, fake_files, tmp_path):
+    pyproject = b'[build-system]\nrequires = ["meson-python", "cython"]\nbuild-backend = "mesonpy"\n'
+    meson = b"project('nowheels', 'c', 'cpp', 'fortran')\n"
+    path = tmp_path / "nowheels-0.9.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in (("nowheels-0.9/pyproject.toml", pyproject), ("nowheels-0.9/meson.build", meson)):
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            tar.addfile(entry, io.BytesIO(data))
+    fake_files.files["nowheels-0.9.tar.gz"] = path.read_bytes()
+
+    result = explain_failure(
+        log=install_log("uv-ansi.log"),
+        python="3.13",
+        targets=["musl-armv7l", "linux-x86_64"],
+        build_info=True,
+    )
+    (pkg,) = result["structuredContent"]["packages"]
+    assert pkg["build_packages"] == {
+        "3.13 musl-armv7l": {
+            "distro": "Alpine",
+            "command": "apk add --no-cache build-base gfortran",
+            "packages": ["build-base", "gfortran"],
+            "needs": ["a C/C++ compiler", "a Fortran compiler"],
+            "distro_python": ["python3-dev"],
+        },
+        "3.13 linux-x86_64": {
+            "distro": "Debian or Ubuntu",
+            "command": "apt-get update && apt-get install -y build-essential gfortran",
+            "packages": ["build-essential", "gfortran"],
+            "needs": ["a C/C++ compiler", "a Fortran compiler"],
+            "distro_python": ["python3-dev"],
+        },
+    }
+
+    rhel = explain_failure(
+        log=install_log("uv-ansi.log"),
+        python="3.13",
+        targets=["linux-x86_64"],
+        glibc="2.28",
+        build_info=True,
+    )
+    (rhel_pkg,) = rhel["structuredContent"]["packages"]
+    assert rhel_pkg["build_packages"] == {
+        "3.13 linux-x86_64": {
+            "distro": "RHEL or Amazon Linux",
+            "command": "dnf install -y gcc gcc-c++ make gcc-gfortran",
+            "packages": ["gcc", "gcc-c++", "make", "gcc-gfortran"],
+            "needs": ["a C/C++ compiler", "a Fortran compiler"],
+            "distro_python": ["python3.13-devel"],
+        },
+    }
+
+
 def test_explain_install_failure_build_packages_says_why_another_index_gives_none(fake_pypi, fake_files, monkeypatch):
     # A mirror may hold private names whose PyPI namesake is another package: no sdist is read, and a note says so
     # instead of an empty build_packages with no reason.
