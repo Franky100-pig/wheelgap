@@ -227,15 +227,33 @@ def test_init_refuses_a_bad_target(tmp_path, capsys):
     assert (root / "pyproject.toml").read_bytes() == PYPROJECT
 
 
-def test_init_refuses_a_requirements_file_with_includes(tmp_path, capsys):
+def test_init_writes_a_gate_for_requirements_with_includes(tmp_path, capsys):
     root = repo(tmp_path)
-    (root / "requirements.txt").write_text("-r base.txt\n", encoding="utf-8")
-    (root / "base.txt").write_text("fastlib==2.0.0\n", encoding="utf-8")
+    (root / "requirements").mkdir()
+    (root / "requirements.txt").write_text("-r requirements/base.txt\n-c requirements/pins.txt\n", encoding="utf-8")
+    (root / "requirements" / "base.txt").write_text("fastlib==2.0.0\n", encoding="utf-8")
+    (root / "requirements" / "pins.txt").write_text("fastlib==2.0.0\n", encoding="utf-8")
 
-    assert cli.main(["init", str(root), "--yes"]) == 2
+    assert cli.main(["init", str(root), "--yes"]) == 0
 
-    assert "includes other files with -r or -c" in capsys.readouterr().err
-    assert not (root / ".github" / "workflows" / "wheelgap.yml").exists()
+    captured = capsys.readouterr()
+    assert "requirements.txt includes requirements/base.txt, requirements/pins.txt" in captured.err
+    workflow = (root / ".github" / "workflows" / "wheelgap.yml").read_text(encoding="utf-8")
+    assert "args: requirements.txt" in workflow
+    assert "compare-to: base" in workflow
+
+
+def test_init_gitlab_job_watches_included_requirements_files(tmp_path, capsys):
+    root = repo(tmp_path, ci=None)
+    (root / ".gitlab-ci.yml").write_text("test:\n  script:\n    - pytest\n", encoding="utf-8")
+    (root / "requirements").mkdir()
+    (root / "requirements.txt").write_text("-r requirements/base.txt\n", encoding="utf-8")
+    (root / "requirements" / "base.txt").write_text("fastlib==2.0.0\n", encoding="utf-8")
+
+    assert cli.main(["init", str(root), "-p", "3.13", "-t", "linux-x86_64", "--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert "            - requirements.txt\n            - requirements/base.txt\n" in out
 
 
 def test_init_needs_the_repository_root(tmp_path, capsys):

@@ -322,8 +322,9 @@ jobs:
   `--glibc`, `--musl`, `--macos`, `--distro`, `--ios`, `--android-api` and `--dockerfile`; anything else exits 2. The step exits 1 when something
   got worse and 0 when nothing did, but only when `wheelgap diff`'s exit code and its report agree; anything else, such
   as bad input or a run that printed no report, exits 2.
-- The lockfile must exist on both sides: one the pull request adds exits 2. A requirements file that includes others
-  with `-r` or `-c` exits 2 too, because only the lockfile itself (and the `pyproject.toml` beside it) is read from git.
+- The lockfile must exist on both sides: one the pull request adds exits 2. A requirements file's `-r` and `-c`
+  includes are read from the same git ref on the old side, so a change to one of them is compared too; an include
+  that's a URL or points outside the repository still exits 2.
 - `compare-to: base` needs a `pull_request` event and the commit `actions/checkout` checks out for it by default: the
   merge of the pull request into its base branch. It compares with that merge commit's first parent, the base branch the
   pull request is merged onto, and fetches it if the checkout is shallow (the default). When the

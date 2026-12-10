@@ -51,9 +51,9 @@ Wrote [tool.wheelgap] to pyproject.toml.
   without it.
 - It never changes what is already there. A `pyproject.toml` that already has `[tool.wheelgap]`, an existing
   `.github/workflows/wheelgap.yml`, or another workflow that already runs the wheelgap Action stops it before anything
-  is written, and so does a `pyproject.toml` that a table added at its end would read differently. So does a folder that
-  isn't a git repository's root, and a requirements file that includes others with `-r` or `-c`, which
-  `compare-to` can't read from git.
+  is written, and so does a `pyproject.toml` that a table added at its end would read differently, or a folder that
+  isn't a git repository's root. A requirements file's `-r` and `-c` includes are followed on both sides of the gate
+  (the GitLab job's `changes` list covers them too); an include that's a URL or points outside the project is refused.
 
 It exits 0 when it wrote the files (or with `--dry-run`, or when you answer no), and 2 when it stopped. A file or
 folder named `init` in the current directory is still checked as an input: `wheelgap ./init` or `wheelgap init` both

@@ -41,6 +41,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -83,8 +84,10 @@ from .dockerfile import DockerfileError, ImageTarget, read_dockerfile
 from .logsafe import guarded_output
 from .pypi import check_index_url
 from .sources import (
+    _COMMENT_RE,
     Source,
     SourceError,
+    _line_include,
     file_kind,
     find_lockfile,
     parse_pdm_lock,
@@ -1063,13 +1066,56 @@ def _git_blob(ref: str, path: str) -> subprocess.CompletedProcess[bytes]:
         raise GitInputError(f"{ref}:{path} looks like a git ref, but git isn't on PATH") from None
 
 
+def _git_includes(ref: str, rel: str, side: Path, seen: set[str]) -> None:
+    """Copy a requirements file's -r/-c includes from `ref` into `side`, following nested includes (#1025).
+
+    Paths are git paths in the repository, never URLs or paths outside it; the checker reads the copies from the
+    folder the including file was named in, so they're written under the same relative paths. A cycle stops here,
+    as it does when the checker reads them.
+    """
+    folder = posixpath.dirname(rel)
+    text = (side / rel).read_text(encoding="utf-8-sig")
+    for raw in text.splitlines():
+        line = _COMMENT_RE.split(raw, 1)[0].strip()
+        if not line.startswith("-"):
+            continue
+        try:
+            tokens = shlex.split(line)
+        except ValueError:  # the checker names the broken line; nothing to copy from it
+            continue
+        include = _line_include(tokens, posixpath.basename(rel))
+        if include is None:
+            continue
+        target = include[1]
+        if "://" in target or "${" in target:
+            raise GitInputError(f"{ref}:{rel} includes {target!r}, which wheelgap can't read from git")
+        posix = target.replace("\\", "/")
+        if posix.startswith("/") or re.match(r"^[A-Za-z]:", posix):
+            raise GitInputError(f"{ref}:{rel} includes {target!r}, outside the repository")
+        path = posixpath.normpath(posixpath.join(folder, posix))
+        if path == ".." or path.startswith("../"):
+            raise GitInputError(f"{ref}:{rel} includes {target!r}, outside the repository")
+        if path in seen:
+            continue
+        done = _git_blob(ref, path)
+        if done.returncode != 0:
+            message = done.stderr.decode(errors="replace").strip() or f"git exited {done.returncode}"
+            raise GitInputError(f"can't read {ref}:{path}, included by {rel}, from git: {message}")
+        out = side / path
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(done.stdout)
+        seen.add(path)
+        _git_includes(ref, path, side, seen)
+
+
 def read_git_ref(ref: str, path: str, into: Path) -> str:
     """Write the file at REF:PATH to a file named like PATH in `into` (so its format is detected) and return it.
 
     The pyproject.toml and uv.toml next to it at that ref come along when there are some: an older poetry.lock
     takes its direct dependencies from pyproject.toml, and a uv.lock its no-build and no-binary settings from either,
     so leaving them behind would change the answer for that side. So does its .python-version, which (without -p)
-    says which Python that side runs on (#870).
+    says which Python that side runs on (#870). A requirements file's -r/-c includes come along too, for the same
+    reason (#1025).
     """
     done = _git_blob(ref, path)
     if done.returncode != 0:
@@ -1078,7 +1124,10 @@ def read_git_ref(ref: str, path: str, into: Path) -> str:
     side = into / str(len(list(into.iterdir())))
     side.mkdir()
     posix = path.replace("\\", "/")
-    out = side / posixpath.basename(posix)
+    if posix.startswith("/") or ".." in posix.split("/"):
+        raise GitInputError(f"{ref}:{path} isn't a path inside the repository")
+    out = side / posix
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(done.stdout)
     folder = posixpath.dirname(posix)
     for config in ("pyproject.toml", "uv.toml", ".python-version"):
@@ -1086,7 +1135,11 @@ def read_git_ref(ref: str, path: str, into: Path) -> str:
             continue
         found = _git_blob(ref, f"{folder}/{config}" if folder else config)
         if found.returncode == 0:  # none at that ref is normal: nothing to bring along
-            (side / config).write_bytes(found.stdout)
+            target = side / folder / config
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(found.stdout)
+    if file_kind(out) == "requirements":
+        _git_includes(ref, posix, side, {posix})
     return str(out)
 
 
