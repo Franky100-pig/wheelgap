@@ -737,6 +737,14 @@ def _edges(package: dict, extras: frozenset[str]) -> list[dict]:
     return out
 
 
+def _all_edges(package: dict) -> list[dict]:
+    """A uv.lock package's every dependency edge, including the groups of each extra it declares: for a project,
+    what it asks for even when the extra that asks for it can't be shown to be on (#1039)."""
+    optional = package.get("optional-dependencies", {})
+    groups = {name for name in optional if isinstance(name, str)} if isinstance(optional, dict) else set()
+    return _edges(package, frozenset(canonicalize_name(name) for name in groups))
+
+
 def _fork_holds(package: dict, target: Target) -> bool:
     """Whether uv locked this [[package]] entry for the target, by its resolution-markers (a fork per Python or
     platform): only when one of them holds there, or it has none. Undecided counts as not, so no claim is made."""
@@ -834,7 +842,9 @@ class UvParents:
         the edge and reports a gap for a package uv wouldn't install. Only for a target outside the lock's range:
         read the parents' own Requires-Dist the way held_by does, and drop a child only when every installed parent
         that reaches it has a requirement whose marker is certainly false there. An unreadable parent, a requirement
-        that doesn't name the child, or a marker wheelgap can't decide all leave the child in place.
+        that doesn't name the child, or a marker wheelgap can't decide all leave the child in place. So does the
+        project itself (an editable or virtual package, for which uv records no requirements) when its own edges, in
+        any extra, ask for the child: the project can need it with no condition whatever its parents say.
         """
         packages = source.uv_packages or []
         if len(packages) != len(source.packages):
@@ -851,16 +861,26 @@ class UvParents:
                     continue
                 parent = packages[i]
                 name, src = parent.get("name"), parent.get("source")
-                if not isinstance(name, str) or not isinstance(src, dict) or "editable" in src or "virtual" in src:
+                if not isinstance(name, str) or not isinstance(src, dict):
+                    break  # nothing here says what it needs: don't claim uv skips the child
+                extras = self._extras(source, i, target, installed)
+                if "editable" in src or "virtual" in src:
+                    # The project itself, or a virtual package: uv records no Requires-Dist to read, and one of its
+                    # extras may be on with no way to tell, so an edge that isn't certainly false keeps the child.
+                    if any(
+                        _narrows_to(d, packages[j])
+                        and marker_value(d.get("marker"), target, extras=extras) is not False
+                        for d in _all_edges(parent)
+                    ):
+                        break
                     continue
                 if not _fork_holds(parent, target):
                     continue
-                extras = self._extras(source, i, target, installed)
                 if not any(
-                    _narrows_to(d, packages[j]) and marker_value(d.get("marker"), target, extras=extras) is True
+                    _narrows_to(d, packages[j]) and marker_value(d.get("marker"), target, extras=extras) is not False
                     for d in _edges(parent, extras)
                 ):
-                    continue
+                    continue  # this package asks for no such child on the target, certainly
                 requires = self._requires_of(source, i, target)
                 if requires is None:
                     break  # unread: don't claim uv wouldn't install the child here

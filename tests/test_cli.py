@@ -6968,12 +6968,12 @@ def metadata_files_1039(monkeypatch):
     return served
 
 
-def _below_lock_project(tmp_path, python='">=3.10,<3.15"'):
+def _below_lock_project(tmp_path, python='">=3.10,<3.15"', app_deps='[{ name = "parentpkg" }]'):
     lock = tmp_path / "uv.lock"
     lock.write_text(
         f"version = 1\nrequires-python = {python}\n\n"
         '[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\n'
-        'dependencies = [{ name = "parentpkg" }]\n\n'
+        f"dependencies = {app_deps}\n\n"
         '[[package]]\nname = "parentpkg"\nversion = "1.0"\n'
         'source = { registry = "https://pypi.org/simple" }\n'
         f'wheels = [{{ url = "{PYPI_FILES_1039}/{PARENT_WHEEL_1039}" }}]\n'
@@ -7039,6 +7039,55 @@ def test_lock_below_target_python_keeps_a_gap_it_cannot_rule_out(
 
     assert code == 1 and "childpkg" in out
     assert "not installed" not in err
+
+
+def test_lock_below_target_python_keeps_a_child_the_project_itself_asks_for(
+    capsys, tmp_path, fake_pypi, metadata_files_1039, monkeypatch
+):
+    """#1046 review: the project's own edge has no marker, and uv records no Requires-Dist for an editable package, so
+    parentpkg's `childpkg; python_version < "3.15"` must not drop it: app needs it on 3.15 with no condition."""
+    _index_1039(monkeypatch)
+    metadata_files_1039.files[PARENT_WHEEL_1039 + ".metadata"] = _wheel_metadata_1039(
+        'childpkg>=1; python_version < "3.15"'
+    )
+    lock = _below_lock_project(tmp_path, app_deps='[{ name = "parentpkg" }, { name = "childpkg" }]')
+
+    code, out, err = run(capsys, lock, "-p", "3.15", "-t", "linux-x86_64")
+
+    assert code == 1, (out, err, metadata_files_1039.calls)
+    assert "childpkg" in out, out
+    assert "not installed" not in err, err
+
+
+def test_lock_below_target_python_keeps_a_child_a_project_extra_asks_for(
+    capsys, tmp_path, fake_pypi, metadata_files_1039, monkeypatch
+):
+    """The same, through an extra of the project: uv records no requirement, and the extra can't be shown to be off."""
+    _index_1039(monkeypatch)
+    metadata_files_1039.files[PARENT_WHEEL_1039 + ".metadata"] = _wheel_metadata_1039(
+        'childpkg>=1; python_version < "3.15"'
+    )
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        'version = 1\nrequires-python = ">=3.10,<3.15"\n\n'
+        '[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\n'
+        'dependencies = [{ name = "parentpkg" }]\n'
+        'optional-dependencies = { docs = [{ name = "childpkg" }] }\n\n'
+        '[[package]]\nname = "parentpkg"\nversion = "1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        f'wheels = [{{ url = "{PYPI_FILES_1039}/{PARENT_WHEEL_1039}" }}]\n'
+        'dependencies = [{ name = "childpkg" }]\n\n'
+        '[[package]]\nname = "childpkg"\nversion = "1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        f'sdist = {{ url = "{PYPI_FILES_1039}/childpkg-1.0.tar.gz" }}\n',
+        encoding="utf-8",
+    )
+
+    code, out, err = run(capsys, str(lock), "-p", "3.15", "-t", "linux-x86_64")
+
+    assert code == 1, (out, err)
+    assert "childpkg" in out, out
+    assert "not installed" not in err, err
 
 
 def test_lock_below_target_python_does_not_fetch_metadata_offline(capsys, tmp_path, metadata_files_1039):
