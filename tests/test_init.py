@@ -256,6 +256,22 @@ def test_init_gitlab_job_watches_included_requirements_files(tmp_path, capsys):
     assert "            - requirements.txt\n            - requirements/base.txt\n" in out
 
 
+def test_init_refuses_an_include_outside_the_project(tmp_path, capsys):
+    """#1047 review: the gate reads the includes from git too, so one outside the project must stop `init`, not be
+    dropped silently (which would write a gate that exits 2 on every pull request)."""
+    (tmp_path / "project").mkdir()
+    root = repo(tmp_path / "project")
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "base.txt").write_text("fastlib==2.0.0\n", encoding="utf-8")
+    (root / "requirements.txt").write_text("-r ../shared/base.txt\n", encoding="utf-8")
+
+    assert cli.main(["init", str(root), "--yes"]) == 2
+
+    captured = capsys.readouterr()
+    assert "requirements.txt includes ../shared/base.txt, outside the project" in captured.err
+    assert not (root / ".github" / "workflows" / "wheelgap.yml").exists()
+
+
 def test_init_needs_the_repository_root(tmp_path, capsys):
     (tmp_path / "uv.lock").write_bytes((FIXTURES / "uvproj" / "uv.lock").read_bytes())
     assert cli.main(["init", str(tmp_path), "-t", "linux-x86_64", "-p", "3.13", "--yes"]) == 2

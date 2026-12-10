@@ -104,10 +104,12 @@ def _sources(paths: list[str]) -> str:
     return " and ".join(dict.fromkeys(sorted(kinds)))
 
 
-def _included_paths(root: Path, files: tuple[Path, ...]) -> list[Path]:
-    """Every -r/-c file a requirements file reads, following nested includes. sources.Source.read_files leaves
-    -c files out (--fix names them through the input), but the gate must watch and compare them too (#1025)."""
-    out: list[Path] = []
+def _included_paths(root: Path, files: tuple[Path, ...]) -> list[tuple[Path, str]]:
+    """Every -r/-c file a requirements file reads, with the include as it's written, following nested includes.
+    sources.Source.read_files leaves -c files out (--fix names them through the input), but the gate must watch and
+    compare them too (#1025). A file outside `root` is returned rather than followed: the caller refuses it, since the
+    gate reads each include from git as well."""
+    out: list[tuple[Path, str]] = []
     seen: set[Path] = set()
 
     def walk(path: Path) -> None:
@@ -131,8 +133,8 @@ def _included_paths(root: Path, files: tuple[Path, ...]) -> list[Path]:
             if include is None:
                 continue
             child = Path(os.path.abspath(path.parent / include[1]))
+            out.append((child, include[1]))
             if child.resolve().is_relative_to(root.resolve()):
-                out.append(child)
                 walk(child)
 
     for path in files:
@@ -325,13 +327,14 @@ def plan(
     # The gate follows -r/-c includes on both sides of compare-to (the old side from git, #1025). Keep the same
     # set of files the checker read in the plan, and refuse one that isn't a path inside this project.
     includes: list[str] = []
-    for path in (*_included_paths(root, source.read_files), *source.constraint_paths):
+    followed = [*_included_paths(root, source.read_files), *((path, path.name) for path in source.constraint_paths)]
+    for path, written in followed:
         if path.resolve() == source.found.path.resolve():
             continue
         try:
             rel = path.relative_to(root).as_posix()
         except ValueError:
-            raise InitError(f"{path} included by {read} is outside the project") from None
+            raise InitError(f"{read} includes {written}, outside the project: the gate reads it from git too") from None
         if not path.resolve().is_relative_to(root.resolve()) or not PLAIN_PATH.fullmatch(rel):
             raise InitError(f"{rel}: the gate can't take an include outside the project, or with special characters")
         if rel not in includes:
