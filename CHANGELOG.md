@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `wheelgap gh:OWNER/NAME` takes the Pythons and platforms from the repository's GitHub Actions workflows when `-p`, `-t` and `[tool.wheelgap]` don't say, as the [repo checker](https://wheelgap.github.io/tracker/check/) does, so the two agree on one repository. It fetches `.github/workflows/*.yml` and `*.yaml` at the same commit (two more file lists and one request per file, at most 20) and a note names the files the values came from; a workflow it can't read is a note, and the check goes on with the flags and the defaults. (#1048, closes #1023, thanks [@Franky100-pig](https://github.com/Franky100-pig))
 - `wheelgap lockdown` takes a `pdm.lock`: it prints `only-binary = [":all:"]` and `no-binary = [...]` for the `[tool.pdm.resolution]` table of the project's `pyproject.toml` (PDM 2.15.0 or later; a name in `no-binary` wins over `:all:`), and names the git, path, file and URL dependencies PDM builds whatever the keys say. It's print-only: wheelgap reads neither those keys nor PDM's `PDM_ONLY_BINARY` / `PDM_NO_BINARY` overrides, so there's no `--write`, `--lockdown-format` or Action gate for a pdm.lock, and a `pyproject.toml` that already sets either key is refused. Checked with PDM 2.29.8. (#1044, thanks [@Franky100-pig](https://github.com/Franky100-pig))
 - The CI guide now shows how to add a default-branch workflow badge for wheel coverage.
 - `wheelgap init --no-action` writes a read-only PR gate with hash-pinned wheels and plain shell steps instead of the wheelgap Action.
