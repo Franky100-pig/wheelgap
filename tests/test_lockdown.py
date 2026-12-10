@@ -1092,10 +1092,17 @@ def test_the_gate_without_build_settings_asks_for_the_plan(capsys, monkeypatch, 
     assert code == 0 and gate == {"settings": None}
 
 
-@pytest.mark.parametrize("inputs", [["pdmproj"], ["uvproj/uv.lock", "uvproj/uv.lock"]])
-def test_the_gate_refuses_what_lockdown_cant_plan_for(capsys, fixtures, monkeypatch, inputs):
+@pytest.mark.parametrize(
+    ("inputs", "why"),
+    [
+        # lockdown plans a pdm.lock, but its settings are in pyproject.toml, which the gate doesn't apply
+        (["pdmproj"], "run wheelgap lockdown on it for the plan"),
+        (["uvproj/uv.lock", "uvproj/uv.lock"], "--lockdown"),
+    ],
+)
+def test_the_gate_refuses_what_lockdown_cant_plan_for(capsys, fixtures, monkeypatch, inputs, why):
     _, gate = _gate(capsys, monkeypatch, *[str(fixtures / i) for i in inputs], *LINUX_MUSL)
-    assert set(gate) == {"refused"} and "--lockdown" in gate["refused"]
+    assert set(gate) == {"refused"} and why in gate["refused"]
 
 
 def test_the_gate_refuses_a_poetry_lock_or_pylock_whose_settings_it_cant_see(capsys, fixtures, monkeypatch, tmp_path):
