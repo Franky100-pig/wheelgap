@@ -56,8 +56,8 @@ jobs:
 
 - `args` starts with the lockfile: a project's `uv.lock`, or a requirements file. A `poetry.lock`, `pdm.lock` or
   `pylock.toml` is refused, since the gate can't see their settings (`poetry.toml`, `pyproject.toml`'s
-  `[tool.pdm.resolution]`, or the install command); run `wheelgap lockdown` on them for the plan. `args` can't set `--fail-on`, `--exit-zero`, `--json`, `--markdown`, `--lockdown` or
-  `--write`, which the Action sets itself.
+  `[tool.pdm.resolution]`, or the install command); run `wheelgap lockdown` on them for the plan. `args` can't set
+  `--fail-on`, `--exit-zero`, `--json`, `--markdown`, `--lockdown` or `--write`, which the Action sets itself.
 - Without `comment: true`, drop `pull-requests: write`: the job summary has everything.
 - A package wheelgap couldn't look up fails the gate too, as it does with `--fail-on missing`.
 - `lockdown` can't be combined with `dist` or `watch`.
