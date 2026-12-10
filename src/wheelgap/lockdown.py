@@ -25,10 +25,12 @@ Building an sdist runs the package's own build code on the machine that installs
   dependency either way.
 - PDM (a pdm.lock): `only-binary = [":all:"]` in the project's `[tool.pdm.resolution]`, with each package that must
   still build in `no-binary`. A name in no-binary wins over only-binary's `:all:` from PDM 2.15.0 on
-  (pdm-project/pdm#2819); earlier PDM has no only-binary. PDM applies them only to packages it finds on an index: it
-  builds a git, path, file or URL dependency whatever they say. `PDM_ONLY_BINARY` and `PDM_NO_BINARY` override the
-  file where they're set. Checked with PDM 2.29.8: with only-binary alone an sdist-only package is refused
-  ("No candidate is found"), with its name in no-binary too it builds, and a path dependency builds either way.
+  (pdm-project/pdm#2819); earlier PDM reads only-binary from PDM_ONLY_BINARY alone. PDM applies them only to
+  packages it finds on an index: it builds a git, path, file or URL dependency whatever they say. `PDM_ONLY_BINARY`
+  and `PDM_NO_BINARY` override the file where they're set. Checked with PDM 2.29.8: with only-binary alone an
+  sdist-only package is refused ("No candidate is found"), with its name in no-binary too it builds, and a path
+  dependency builds either way. PDM installs a build's own requirements under the same keys, so they need wheels too.
+  The keys change pdm.lock's content hash (PDM 2.16.0 on), so the lock needs a `pdm lock`.
 - pylock.toml: the same `--only-binary :all:` and `--no-binary NAME` as pip options, on the install command, since
   the lock holds no options. pip reads `-r pylock.toml` from 26.1 and takes `--no-binary` with it from 26.3 (before,
   it got the sdist from the index instead of the lock's, or failed); the order matters as above. pip builds a
@@ -983,15 +985,11 @@ def text_lines(
         )
     elif plan.installer == PDM:
         out.append(dim("PDM_ONLY_BINARY and PDM_NO_BINARY, where they're set, take the place of these keys."))
-    if plan.allowed and plan.installer == PDM:
         out.append(
-            dim(
-                "A package in no-binary still builds, always from source. PDM installs what its build needs "
-                "(setuptools, cmake, ...) in an isolated environment, not under these keys, so wheelgap doesn't "
-                "check that."
-            )
+            "Then run `pdm lock` and commit pdm.lock: from PDM 2.16.0 on, the lock's content hash covers "
+            "[tool.pdm.resolution], so `pdm install --check` fails on the old lock and `pdm install` rewrites it."
         )
-    elif plan.allowed and plan.installer == POETRY:
+    if plan.allowed and plan.installer == POETRY:
         out.append(
             dim(
                 "A package in no-binary still builds, always from source. Poetry installs what its build needs "
@@ -1005,6 +1003,8 @@ def text_lines(
             if settings_format is not None
             else "no-binary-package"
             if plan.installer == UV
+            else "no-binary"
+            if plan.installer == PDM
             else "--no-binary"
         )
         out.append(
@@ -1232,7 +1232,7 @@ def gate(
         # it would pass every build.
         return {
             "refused": f"{source.label}: the Action's lockdown input takes a project's uv.lock or a requirements file; "
-            "run wheelgap --lockdown on it for the plan"
+            "run wheelgap lockdown on it for the plan"
         }
     if existing_settings(source) is None:
         return {"settings": None}

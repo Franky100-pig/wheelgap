@@ -1396,7 +1396,9 @@ def test_pdm_lock_gets_pyproject_keys(capsys, tmp_path):
         "PDM builds a git, path or URL dependency whatever these keys say, so it isn't listed: localdir, gitdep." in out
     )
     assert "PDM_ONLY_BINARY and PDM_NO_BINARY, where they're set, take the place of these keys." in out
-    assert "in an isolated environment, not under these keys" in out
+    assert "A package in no-binary still builds, always from source. What its build needs" in out
+    assert "isolated environment" not in out
+    assert "Then run `pdm lock` and commit pdm.lock" in out
     assert "wheelgap doesn't read pyproject.toml's [tool.pdm.resolution] keys" in out
     assert "is the gate" not in out
 

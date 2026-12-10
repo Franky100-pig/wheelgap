@@ -459,7 +459,7 @@
                 },
                 "direct": {
                     "type": "array",
-                    "description": "Requirements files: requirements given by path, URL or -e (not a wheel), which pip builds whatever --only-binary says.",
+                    "description": "Requirements files: requirements given by path, URL or -e (not a wheel), which pip builds whatever --only-binary says; poetry.lock and pdm.lock: git, path, file or URL dependencies, which Poetry and PDM build whatever only-binary says.",
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
@@ -468,7 +468,7 @@
                     }
                 },
                 "uncovered": {"type": ["string", "null"], "description": "Why some of what installs wasn't checked (a requirements file's dependencies, without --deps or a compiled file), making complete false; otherwise null."},
-                "narrowed": {"type": "boolean", "description": "uv: --extra, --group, --no-dev or --only-group checked only some of the lock's extras and groups, so the settings cover only those."}
+                "narrowed": {"type": "boolean", "description": "uv, poetry and pdm: --extra, --group, --no-dev or --only-group checked only some of the lock's extras and groups, so the settings cover only those."}
             }
         },
         "summary": {

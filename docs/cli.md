@@ -1161,8 +1161,10 @@ the targets you check, and so which packages to let through:
   path, file or URL dependency whatever they say, so those are named but not listed. `PDM_ONLY_BINARY` and
   `PDM_NO_BINARY` take the place of the file's keys where they're set. Checked with PDM 2.29.8 on a local index with
   an sdist-only package and a wheel package: `only-binary` alone refused the sdist ("No candidate is found"), with
-  its name in `no-binary` too it built, and a path dependency built either way. PDM installs what a build needs in
-  its own isolated environment, not under these keys.
+  its name in `no-binary` too it built, and a path dependency built either way. PDM installs what a build needs
+  under the same keys, so a package in `no-binary` builds only when its build requirements have wheels. From PDM
+  2.16.0 on the lock's content hash covers `[tool.pdm.resolution]`, so after adding the keys run `pdm lock` and
+  commit pdm.lock: otherwise `pdm install --check` fails and `pdm install` rewrites the lock.
 - For one pylock.toml: the same `--only-binary :all:` and `--no-binary NAME` options, on the install command, since
   the lock holds no options: `pip install -r pylock.toml --only-binary :all: --no-binary NAME`, in that order. pip
   reads a pylock.toml from 26.1, and takes `--no-binary` with it from 26.3 (before, it fetched the sdist from the
