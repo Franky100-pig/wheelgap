@@ -782,17 +782,23 @@ folder: the lockfiles, `pyproject.toml`, the requirements files `wheelgap DIR` r
 `requirements/`), and `uv.toml`, `pdm.toml`, `.python-version`, `setup.py` and `setup.cfg` beside them. It then
 checks that folder exactly as `wheelgap DIR` checks a checkout, and removes it. The
 [repo checker](https://wheelgap.github.io/tracker/check/) picks a repository's file by `wheelgap DIR`'s rules too.
-The Pythons and platforms come from `-p` and `-t`, else from the repository's `[tool.wheelgap]` and `.python-version`,
-as for a checkout; its CI files aren't read, so pass `-t` for the platforms it ships to. A note on stderr names the
-commit and the files, and `--json` has them under `github`:
+The Pythons and platforms come from `-p` and `-t`, else from the repository's `[tool.wheelgap]`, else from the
+Pythons and targets its GitHub Actions workflows name (`.github/workflows/*.yml` and `*.yaml`, read as
+`--suggest-targets` reads them), else from `.python-version` and the defaults. Reading the workflows is what the
+[repo checker](https://wheelgap.github.io/tracker/check/) does, so both answer for the same repo the same way; a note
+on stderr names the workflow files the targets came from, and which weren't used when `-p`, `-t` or
+`[tool.wheelgap]` already said. The commit the files were read at is named too, and `--json` has it under `github`:
 
 ```json
 "github": {"repo": "OWNER/NAME", "ref": "main", "commit": "2812c0c25701604a52158dd5e278ad3b21bbf1dd", "files": ["pyproject.toml", "uv.lock"]}
 ```
 
 - It sends no token, so only public repositories can be read. That's 3 or 4 requests to GitHub's API per check
-  (the repository, the commit, the root's file list, and `requirements/` when there is one), against GitHub's limit of
-  60 an hour for requests without a token; the files come from `raw.githubusercontent.com`.
+  (the repository, the commit, the root's file list, and `requirements/` when there is one), plus two more file lists
+  and one request per file in `.github/workflows/` (at most 20 files) when the repository has workflows; the files
+  come from `raw.githubusercontent.com`. All of it is against GitHub's limit of 60 requests an hour without a token.
+- A workflow file that can't be read is a note, not an error: the check goes on with what `-p`, `-t` and
+  `[tool.wheelgap]` say, and a repository whose CI names no Python or platform is checked the same way.
 - The files are data: nothing in them runs. What the root alone can't answer for sure exits 2 with a message, never a
   pass: no input at the root (one only a subfolder has), a file with nothing to check, a requirements file that
   includes a file that wasn't downloaded (from another folder) or one outside the repository, a symlink, and a

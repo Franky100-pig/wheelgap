@@ -2627,11 +2627,25 @@ def github_run(parser: argparse.ArgumentParser, args: argparse.Namespace, projec
             f"fetched {', '.join(fetched.files)}",
             file=sys.stderr,
         )
+        for note in fetched.notes:  # a workflow that couldn't be read only costs the targets it would suggest
+            print(f"wheelgap: note: {spec}: {note}", file=sys.stderr)
         args.inputs = [str(root)]
         args.github = fetched.json()
+        # The workflows just fetched say which Pythons and platforms the repository's CI checks, as on the repo
+        # checker page. They come last: -p, -t and [tool.wheelgap] still win (see _check).
+        ci = suggest_targets(root)
+        args.ci_config = ci.config() if (ci.pythons or ci.targets) else {}
+        args.ci_files = sorted({f.path for f in (*ci.pythons, *ci.targets)})
         # Nothing above the folder is the repository's, so no search for settings goes past it.
         with contextlib.redirect_stderr(ghrepo.Relabel(sys.stderr, root)), search_ceiling(root):
             return _check(parser, args, project)
+
+
+def _ci_list(config: dict[str, object], key: str) -> list[str]:
+    """A `gh:` repository's CI workflows' Pythons or targets (`suggest_targets.Suggestions.config()`), as strings:
+    empty when the workflows say nothing wheelgap can read."""
+    value = config.get(key)
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
 def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: Path | None) -> int:
@@ -3099,15 +3113,21 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             from_log_assumed = f"checked {py_part} on {plat_part}; {advice}"
             print(f"wheelgap: note: {from_log_assumed}", file=sys.stderr)
         glibc_version, musl_version = libc_versions(args, config)
+        ci: dict[str, object] = getattr(args, "ci_config", None) or {}  # gh:: the repo's CI, at the fetched commit
+        ci_pythons = _ci_list(ci, "python")
         pythons = (
             args.python
             or config.get("python")
+            or ci_pythons
             or read_python_version(project_dir(config_inputs or ([str(project)] if project else [])))
             or []
         )
         default_python = not pythons  # the running one: a lock that doesn't cover it says so (#816)
         pythons = pythons or [running_python()]
         platforms = args.target or config.get("targets", [])
+        from_ci_targets: list[str] = []
+        if not platforms and (from_ci_targets := _ci_list(ci, "targets")):
+            platforms = from_ci_targets
         if not platforms and pyproject:
             platforms = load_uv_targets(pyproject, pythons)
             if platforms and not quiet:
@@ -3117,6 +3137,15 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 if any(p.startswith("musl-") for p in platforms):
                     note += "; Linux markers select both glibc and musl targets"
                 print(note, file=sys.stderr)
+        used_pythons = not args.python and not config.get("python") and bool(ci_pythons)
+        used_targets = bool(from_ci_targets)
+        if used_pythons or used_targets:
+            # Said whether or not --quiet: like the commit the files were read at, this says what was checked and why.
+            what = " and ".join(n for n, used in (("Pythons", used_pythons), ("targets", used_targets)) if used)
+            said = [*(ci_pythons if used_pythons else []), *(platforms if used_targets else [])]
+            ci_named: list[str] = getattr(args, "ci_files", None) or []
+            ci_where = ", ".join(ci_named[:2]) + (f" and {len(ci_named) - 2} more" if len(ci_named) > 2 else "")
+            print(f"wheelgap: note: {what} from {ci_where}: {', '.join(said)}", file=sys.stderr)
         default_platforms = not platforms
         targets = build_targets(
             pythons,
