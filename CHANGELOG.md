@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A `uv.lock` checked on a Python its `requires-python` leaves out no longer reports a dependency as a gap when the parent only needs it below that Python (e.g. ruamel.yaml's `ruamel.yaml.clib` dependency on 3.15). For those targets wheelgap reads the parents' own `Requires-Dist` and names what it leaves out and why; a parent it can't read, a marker it can't decide and `--offline` keep the gap as before. (#1046, thanks [@Franky100-pig](https://github.com/Franky100-pig))
 - `wheelgap lockdown` takes a `pdm.lock`: it prints `only-binary = [":all:"]` and `no-binary = [...]` for the `[tool.pdm.resolution]` table of the project's `pyproject.toml` (PDM 2.15.0 or later; a name in `no-binary` wins over `:all:`), and names the git, path, file and URL dependencies PDM builds whatever the keys say. It's print-only: wheelgap reads neither those keys nor PDM's `PDM_ONLY_BINARY` / `PDM_NO_BINARY` overrides, so there's no `--write`, `--lockdown-format` or Action gate for a pdm.lock, and a `pyproject.toml` that already sets either key is refused. Checked with PDM 2.29.8. (#1044, thanks [@Franky100-pig](https://github.com/Franky100-pig))
 - The CI guide now shows how to add a default-branch workflow badge for wheel coverage.
 - `wheelgap init --no-action` writes a read-only PR gate with hash-pinned wheels and plain shell steps instead of the wheelgap Action.
