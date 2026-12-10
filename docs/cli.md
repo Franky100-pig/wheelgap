@@ -1154,6 +1154,15 @@ the targets you check, and so which packages to let through:
   build needs with its global settings, not `poetry.toml`'s, and `POETRY_INSTALLER_ONLY_BINARY` /
   `POETRY_INSTALLER_NO_BINARY` take the place of the file's keys where they're set
   ([configuration](https://python-poetry.org/docs/configuration/#installerno-binary)). Checked with Poetry 2.5.2.
+- For one pdm.lock: `only-binary = [":all:"]`, with `no-binary` naming each package that still has to build, in the
+  `[tool.pdm.resolution]` table of the project's `pyproject.toml`. This needs PDM 2.15.0 or later: that release added
+  the `no-binary` and `only-binary` keys ([pdm-project/pdm#2819](https://github.com/pdm-project/pdm/issues/2819));
+  the name in `no-binary` wins over `:all:`. PDM applies them only to packages it finds on an index: it builds a git,
+  path, file or URL dependency whatever they say, so those are named but not listed. `PDM_ONLY_BINARY` and
+  `PDM_NO_BINARY` take the place of the file's keys where they're set. Checked with PDM 2.29.8 on a local index with
+  an sdist-only package and a wheel package: `only-binary` alone refused the sdist ("No candidate is found"), with
+  its name in `no-binary` too it built, and a path dependency built either way. PDM installs what a build needs in
+  its own isolated environment, not under these keys.
 - For one pylock.toml: the same `--only-binary :all:` and `--no-binary NAME` options, on the install command, since
   the lock holds no options: `pip install -r pylock.toml --only-binary :all: --no-binary NAME`, in that order. pip
   reads a pylock.toml from 26.1, and takes `--no-binary` with it from 26.3 (before, it fetched the sdist from the
@@ -1161,10 +1170,11 @@ the targets you check, and so which packages to let through:
   pip builds a `directory`, `vcs` or non-wheel `archive` entry whatever `--only-binary` says, and uv pip refuses to
   unless `--no-binary` names it, so those are listed. Checked with pip 26.3 and uv 0.13.13.
 
-wheelgap reads neither `poetry.toml`'s installer settings nor an install command's options, so for these two
-`--lockdown` only prints the plan (no `--write`, no `--lockdown-format`), and `--fail-on missing` can't be the gate
-below: run `wheelgap lockdown` again when the lock changes. A Pipfile.lock, pdm.lock or pixi.lock is refused: what
-pipenv, PDM and pixi can be told to refuse at install time hasn't been checked yet.
+wheelgap reads neither `poetry.toml`'s installer settings, nor `pyproject.toml`'s `[tool.pdm.resolution]` keys, nor
+an install command's options, so for these three `--lockdown` only prints the plan (no `--write`, no
+`--lockdown-format`), and `--fail-on missing` can't be the gate below: run `wheelgap lockdown` again when the lock
+changes. A Pipfile.lock or pixi.lock is refused: what pipenv and pixi can be told to refuse at install time hasn't
+been checked yet.
 
 The settings are **complete** (exit code 0) when they cover every build on the targets checked. They aren't (exit
 code 1, or 0 with [`--exit-zero`](#exit-zero)) when:
@@ -1181,9 +1191,9 @@ code 1, or 0 with [`--exit-zero`](#exit-zero)) when:
 
 The settings hold for the targets checked, at the glibc, musl and macOS versions checked: a package may need a build
 on another platform or Python, or on an older glibc, where its wheel doesn't fit. Check every target you install on.
-For a uv.lock or a poetry.lock, wheelgap checks every extra and group unless `--extra`, `--group`, `--no-dev` or `--only-group`
-narrows it, and then says the settings cover only those. A package let through still builds, and what its build
-needs (setuptools, cmake, ...) then installs only from wheels: wheelgap doesn't check that.
+For a uv.lock, a poetry.lock or a pdm.lock, wheelgap checks every extra and group unless `--extra`, `--group`,
+`--no-dev` or `--only-group` narrows it, and then says the settings cover only those. A package let through still
+builds, and what its build needs (setuptools, cmake, ...) then installs only from wheels: wheelgap doesn't check that.
 
 Once the settings are in, wheelgap reads them as uv or pip would: a listed package still shows as `source`, and an
 index package that would need a build shows as `missing`. So `wheelgap --fail-on missing` (or `fail-on = "missing"`
@@ -1191,9 +1201,10 @@ in `[tool.wheelgap]`), in CI or its [GitHub Action](ci.md), fails when a change 
 path or URL dependencies, which uv refuses to build unless they're listed.
 
 It refuses, with exit code 2 and before any lookup, more than one input, any input but a project's uv.lock, a
-poetry.lock, a pylock.toml or a requirements file, and an input whose settings already restrict builds (any
+poetry.lock, a pdm.lock, a pylock.toml or a requirements file, and an input whose settings already restrict builds (any
 `no-build`, `no-binary`, `no-build-package` or `no-binary-package` key, even one set to false, `--only-binary` /
-`--no-binary` lines, or `installer.no-binary` / `installer.only-binary` in the `poetry.toml` beside a poetry.lock):
+`--no-binary` lines, `installer.no-binary` / `installer.only-binary` in the `poetry.toml` beside a poetry.lock, or
+`tool.pdm.resolution.no-binary` / `tool.pdm.resolution.only-binary` in the `pyproject.toml` beside a pdm.lock):
 remove those to plan again. It turns on `--fix` unless the run is offline, has text and `--json` output (the
 `lockdown` key) but not `--markdown` or `--print-gap-wheel-snippet`, counts an [`--ignore`](#ignore)d package, which
 still installs, and doesn't use `--fail-on` or `--quiet`.

@@ -455,8 +455,9 @@ def make_parser() -> argparse.ArgumentParser:
         "--lockdown",
         action="store_true",
         help="instead of the table, print the settings that stop packages from building from source at install time "
-        "(uv's no-build, pip's only-binary), naming only the packages that must still build, for one uv.lock or "
-        "requirements file (also `wheelgap lockdown ...`); turns on --fix unless offline",
+        "(uv's no-build, pip's or Poetry's and PDM's only-binary), naming only the packages that must still build, "
+        "for one uv.lock, poetry.lock, pdm.lock, pylock.toml or requirements file (also `wheelgap lockdown ...`); "
+        "turns on --fix unless offline",
     )
     p.add_argument(
         "--write",

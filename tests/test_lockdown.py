@@ -289,7 +289,6 @@ def test_requirements_without_their_dependencies_are_incomplete(capsys, fake_pyp
             "a pylock.toml or a requirements file, not Pipfile.lock: what its installer can be told to refuse",
         ),
         (["pixiproj"], None, None, "not pixi.lock: what its installer can be told to refuse at install time"),
-        (["pdmproj"], None, None, "not pdm.lock: what its installer can be told to refuse at install time"),
         ([], "--only-binary :all:\nfixme==1.0\n", None, "it has --only-binary or --no-binary lines"),
         # Turned off explicitly, or naming only a package not in the lock: still settings the new keys would clash with.
         ([], None, "[tool.uv]\nno-build = false\n", "pyproject.toml sets no-build"),
@@ -1355,6 +1354,93 @@ def test_poetry_lock_with_other_poetry_toml_settings(capsys, tmp_path):
     assert run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")[0] == 0
 
 
+def _pdm_package(name, version, files=(), extra=""):
+    text = f'[[package]]\nname = "{name}"\nversion = "{version}"\ngroups = ["default"]\n'
+    text += "files = [" + ", ".join(f'{{file = "{f}", hash = "sha256:00"}}' for f in files) + "]\n"
+    return text + (extra + "\n" if extra else "") + "\n"
+
+
+def _pdm_project(tmp_path, *packages, pyproject=None, groups=("default",)):
+    head = f"[metadata]\ngroups = [{', '.join(repr(g) for g in groups)}]\n"
+    head += 'strategy = ["cross_platform", "inherit_metadata"]\n\n'
+    (tmp_path / "pdm.lock").write_text(head + "".join(packages), encoding="utf-8")
+    if pyproject is not None:
+        (tmp_path / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    return str(tmp_path / "pdm.lock")
+
+
+PDM_LOCK = (
+    _pdm_package("SdistOnly", "1.0", ["SdistOnly-1.0.tar.gz"]),
+    _pdm_package("haswheel", "2.0", ["haswheel-2.0-py3-none-any.whl", "haswheel-2.0.tar.gz"]),
+    _pdm_package("localdir", "0.1", extra='path = "../localdir"'),
+    _pdm_package("gitdep", "0.1", extra='git = "https://example.com/gitdep"'),
+    _pdm_package("urlwheel", "1.0", extra='url = "https://example.com/urlwheel-1.0-py3-none-any.whl"'),
+)
+INTO_PDM_PYPROJECT = (
+    "add these keys to the [tool.pdm.resolution] table in pyproject.toml beside the lock "
+    "(start the table if there isn't one; PDM 2.15.0 or later):"
+)
+
+
+def test_pdm_lock_gets_pyproject_keys(capsys, tmp_path):
+    # PDM 2.29.8 refuses an sdist under only-binary = [":all:"] unless no-binary names it, and builds path, git, file
+    # and url packages whatever the keys say (checked on a local index with an sdist-only and a wheel package).
+    lock = _pdm_project(tmp_path, *PDM_LOCK)
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")
+    assert code == 0
+    assert INTO_PDM_PYPROJECT in out
+    assert _settings(out) == 'only-binary = [":all:"]\nno-binary = ["sdistonly"]'
+    assert "  SdistOnly 1.0  builds on every target → allowed below\n" in out
+    assert "haswheel" not in out and "urlwheel" not in out
+    assert (
+        "PDM builds a git, path or URL dependency whatever these keys say, so it isn't listed: localdir, gitdep." in out
+    )
+    assert "PDM_ONLY_BINARY and PDM_NO_BINARY, where they're set, take the place of these keys." in out
+    assert "in an isolated environment, not under these keys" in out
+    assert "wheelgap doesn't read pyproject.toml's [tool.pdm.resolution] keys" in out
+    assert "is the gate" not in out
+
+
+def test_pdm_lock_json(capsys, tmp_path):
+    lock = _pdm_project(tmp_path, *PDM_LOCK)
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--json")
+    data = json.loads(out)
+    _assert_matches_output_schema(data)
+    plan = data["lockdown"]
+    assert code == 0 and (plan["installer"], plan["file"], plan["table"]) == (
+        "pdm",
+        "pyproject.toml",
+        "[tool.pdm.resolution]",
+    )
+    assert plan["settings"] == 'only-binary = [":all:"]\nno-binary = ["sdistonly"]\n' and "command" not in plan
+    assert plan["direct"] == [{"name": "localdir", "source": "path"}, {"name": "gitdep", "source": "git"}]
+    assert plan["narrowed"] is False
+    # A group selection checks only some of the lock, and the plan says so.
+    pyproject = "[tool.pdm.dev-dependencies]\ndev = []\n"
+    _pdm_project(tmp_path, *PDM_LOCK, pyproject=pyproject, groups=("default", "dev"))
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--json", "--no-dev")
+    assert code == 0 and json.loads(out)["lockdown"]["narrowed"] is True
+
+
+@pytest.mark.parametrize(
+    "pyproject,message",
+    [
+        ('[tool.pdm.resolution]\nno-binary = ["x"]\n', "pyproject.toml sets tool.pdm.resolution.no-binary"),
+        ("[tool.pdm.resolution]\nonly-binary = false\n", "pyproject.toml sets tool.pdm.resolution.only-binary"),
+    ],
+)
+def test_pdm_lock_with_binary_settings_is_refused(capsys, tmp_path, pyproject, message):
+    # The check doesn't apply these keys, so a plan over them would be wrong.
+    lock = _pdm_project(tmp_path, *PDM_LOCK, pyproject=pyproject)
+    code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")
+    assert code == 2 and out == "" and message in err
+
+
+def test_pdm_lock_with_other_pyproject_settings(capsys, tmp_path):
+    lock = _pdm_project(tmp_path, *PDM_LOCK, pyproject='[tool.pdm.resolution]\nprefer-binary = [":all:"]\n')
+    assert run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")[0] == 0
+
+
 def _pylock(tmp_path, *entries):
     (tmp_path / "pylock.toml").write_text('lock-version = "1.0"\ncreated-by = "pip"\n\n' + "".join(entries))
     return str(tmp_path / "pylock.toml")
@@ -1431,13 +1517,24 @@ def test_pylock_source_tree_sharing_a_name_with_an_index_package_with_wheels_is_
 
 
 @pytest.mark.parametrize("flag", ["--write", "--lockdown-format=env"])
-@pytest.mark.parametrize("kind", ["poetry", "pylock"])
-def test_poetry_and_pylock_are_print_only(capsys, tmp_path, flag, kind):
-    lock = _poetry_project(tmp_path, *POETRY_LOCK) if kind == "poetry" else _pylock(tmp_path, *PYLOCK)
+@pytest.mark.parametrize("kind", ["poetry", "pdm", "pylock"])
+def test_print_only_inputs_are_print_only(capsys, tmp_path, flag, kind):
+    if kind == "poetry":
+        lock = _poetry_project(tmp_path, *POETRY_LOCK)
+    elif kind == "pdm":
+        lock = _pdm_project(tmp_path, *PDM_LOCK)
+    else:
+        lock = _pylock(tmp_path, *PYLOCK)
     before = (tmp_path / Path(lock).name).read_bytes()
     code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN, *(["--offline"] if flag != "--write" else []), flag)
     assert code == 2 and out == ""
-    where = "poetry.toml" if kind == "poetry" else "the install command"
+    where = (
+        "poetry.toml"
+        if kind == "poetry"
+        else "[tool.pdm.resolution] in pyproject.toml"
+        if kind == "pdm"
+        else "the install command"
+    )
     assert (
         "takes a uv.lock, not"
         if flag != "--write"
