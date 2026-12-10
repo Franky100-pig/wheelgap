@@ -235,8 +235,100 @@ def test_gh_takes_pythons_and_targets_from_its_workflows(github, capsys):
         ("3.13", "linux-x86_64"),
         ("3.13", "win-amd64"),
     }
+    assert report["targets_from"] == {
+        "python": {
+            "source": "CI",
+            "values": ["3.12", "3.13"],
+            "findings": report["targets_from"]["python"]["findings"],
+        },
+        "targets": {
+            "source": "CI",
+            "values": ["linux-x86_64", "win-amd64"],
+            "findings": report["targets_from"]["targets"]["findings"],
+        },
+    }
+    assert {f["file"] for f in report["targets_from"]["python"]["findings"]} == {".github/workflows/ci.yml"}
     assert "fetched pyproject.toml, uv.lock, .github/workflows/ci.yml" in captured.err
     assert "Pythons and targets from .github/workflows/ci.yml: 3.12, 3.13, linux-x86_64, win-amd64" in captured.err
+
+
+# Shaped like pallets/flask's tests.yml: a matrix with an `os` expression, which the workflow reader refuses to guess.
+FLASK_WORKFLOW = b"""\
+name: Tests
+on: [push, pull_request]
+jobs:
+  tests:
+    name: ${{ matrix.name || matrix.python }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    strategy:
+      matrix:
+        include:
+          - {python: '3.15'}
+          - {python: '3.14'}
+          - {python: '3.14t'}
+          - {name: Windows, python: '3.14', os: windows-latest}
+          - {name: PyPy, python: 'pypy-3.11'}
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+"""
+
+
+def test_gh_says_what_of_the_ci_it_could_not_read(github, capsys):
+    """#1048 review: the Windows and macOS legs of a matrix like flask's are dropped, so the answer must say so
+    instead of presenting the rest as the repository's own Pythons and targets."""
+    github.add(
+        "acme/app",
+        {"uv.lock": UV_LOCK, ".github/workflows/tests.yml": FLASK_WORKFLOW},
+    )
+
+    cli.main(["gh:acme/app", "--json"])
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["targets_from"]["python"]["values"] == ["3.14", "3.14t", "3.15"]
+    assert "targets" not in report["targets_from"]  # nothing readable named a platform: the defaults stand
+    assert (
+        ".github/workflows/tests.yml:6: job tests: runs-on: ${{ matrix.os || 'ubuntu-latest' }} is an expression, "
+        "so what it names isn't checked"
+    ) in captured.err
+    assert "python-version pypy-3.11 isn't a CPython version wheelgap can read" in captured.err
+    assert "Pythons from .github/workflows/tests.yml, as far as its CI could be read: 3.14, 3.14t, 3.15" in captured.err
+
+
+def test_gh_keeps_the_projects_own_declared_environments(github, capsys):
+    """#1048 review: [tool.uv] required-environments is the project's own word on its targets, so it wins over CI."""
+    github.add(
+        "acme/app",
+        {
+            "uv.lock": UV_LOCK,
+            "pyproject.toml": b'[project]\nname = "app"\nversion = "1"\n[tool.uv]\n'
+            b"required-environments = [\"platform_machine == 'ARM64' and sys_platform == 'win32'\"]\n",
+            ".github/workflows/ci.yml": WORKFLOW,
+        },
+    )
+
+    cli.main(["gh:acme/app", "--json"])
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert {t["platform"] for t in report["targets"]} == {"win-arm64"}
+    assert report["targets_from"]["targets"]["source"] == "pyproject.toml [tool.uv] required-environments"
+    assert "targets from .github/workflows" not in captured.err  # the Pythons still come from CI
+    assert "Pythons from .github/workflows/ci.yml: 3.12, 3.13" in captured.err
+
+
+def test_gh_json_names_where_the_pythons_and_targets_came_from(github, capsys):
+    github.add("acme/app", {"uv.lock": UV_LOCK})
+
+    cli.main(["gh:acme/app", "-p", "3.13", "-t", "linux-x86_64", "--json"])
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["targets_from"] == {
+        "python": {"source": "-p", "values": ["3.13"]},
+        "targets": {"source": "-t", "values": ["linux-x86_64"]},
+    }
 
 
 def test_gh_flags_win_over_the_workflows(github, capsys):

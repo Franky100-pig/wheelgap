@@ -471,6 +471,36 @@
                 "narrowed": {"type": "boolean", "description": "uv, poetry and pdm: --extra, --group, --no-dev or --only-group checked only some of the lock's extras and groups, so the settings cover only those."}
             }
         },
+
+        "targets_from": {
+            "type": "object",
+            "description": "Present from 0.20.0 on: where the Pythons and the targets came from, one entry per axis that isn't the default, in the shape the MCP check_project tool returns. Flags win over pyproject.toml [tool.wheelgap], which wins over the project's own .python-version and [tool.uv] required-environments, which win over a gh: repository's CI workflows; the default Python and platforms leave the entry out.",
+            "additionalProperties": false,
+            "properties": {
+                "python": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["source", "values"],
+                    "description": "The Pythons checked, and what named them.",
+                    "properties": {
+                        "source": {"type": "string", "description": "-p, pyproject.toml [tool.wheelgap], .python-version or CI; for gh:OWNER/NAME, CI is the repository's workflows at the commit read"},
+                        "values": {"type": "array", "items": {"type": "string"}, "description": "The Pythons as written."},
+                        "findings": {"type": "array", "items": {"type": "object"}, "description": "With CI: one entry per line of a workflow that names a Python (python, file, line, from), as --suggest-targets --json has them. Never empty when source is CI: left out otherwise."}
+                    }
+                },
+                "targets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["source", "values"],
+                    "description": "The platforms checked, and what named them.",
+                    "properties": {
+                        "source": {"type": "string", "description": "-t, pyproject.toml [tool.wheelgap], pyproject.toml [tool.uv] required-environments or CI; for gh:OWNER/NAME, CI is the repository's workflows at the commit read"},
+                        "values": {"type": "array", "items": {"type": "string"}, "description": "The platforms as written."},
+                        "findings": {"type": "array", "items": {"type": "object"}, "description": "With CI: one entry per line of a workflow that names a platform (target, file, line, from), as --suggest-targets --json has them. Never empty when source is CI: left out otherwise."}
+                    }
+                }
+            }
+        },
         "summary": {
             "type": "object",
             "additionalProperties": false,

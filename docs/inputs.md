@@ -782,12 +782,24 @@ folder: the lockfiles, `pyproject.toml`, the requirements files `wheelgap DIR` r
 `requirements/`), and `uv.toml`, `pdm.toml`, `.python-version`, `setup.py` and `setup.cfg` beside them. It then
 checks that folder exactly as `wheelgap DIR` checks a checkout, and removes it. The
 [repo checker](https://wheelgap.github.io/tracker/check/) picks a repository's file by `wheelgap DIR`'s rules too.
-The Pythons and platforms come from `-p` and `-t`, else from the repository's `[tool.wheelgap]`, else from the
-Pythons and targets its GitHub Actions workflows name (`.github/workflows/*.yml` and `*.yaml`, read as
-`--suggest-targets` reads them), else from `.python-version` and the defaults. Reading the workflows is what the
-[repo checker](https://wheelgap.github.io/tracker/check/) does, so both answer for the same repo the same way; a note
-on stderr names the workflow files the targets came from, and which weren't used when `-p`, `-t` or
-`[tool.wheelgap]` already said. The commit the files were read at is named too, and `--json` has it under `github`:
+The Pythons and platforms come from `-p` and `-t`, else from the repository's `[tool.wheelgap]`, else from its own
+`.python-version` and `[tool.uv] required-environments`, else from the Pythons and targets its GitHub Actions workflows
+name (`.github/workflows/*.yml` and `*.yaml`, read as `--suggest-targets` reads them), else from the defaults. Reading
+the workflows is what the [repo checker](https://wheelgap.github.io/tracker/check/) does, so both answer for the same
+repo the same way. A note on stderr names the workflow files the values came from; when a job or a line in them can't
+be read for sure (a `runs-on: ${{ matrix.os }}` expression, a `pypy-3.11` matrix entry), a note says which one, so the
+values it would add aren't silently missing, and the note says the set is the CI's as far as it could be read. A
+workflow that can't be read at all is a note too, and the check goes on with the flags and the defaults. `--json`
+records where each axis came from under `targets_from`, in the shape the MCP `check_project` tool uses:
+
+```json
+"targets_from": {
+  "python": {"source": "CI", "values": ["3.14", "3.14t", "3.15"], "findings": [{"python": "3.15", "file": ".github/workflows/tests.yml", "line": 20, "from": "python-version: 3.15 (matrix.python, line 31)"}]},
+  "targets": {"source": "pyproject.toml [tool.uv] required-environments", "values": ["win-arm64"]}
+}
+```
+
+The commit the files were read at is named too, and `--json` has it under `github`:
 
 ```json
 "github": {"repo": "OWNER/NAME", "ref": "main", "commit": "2812c0c25701604a52158dd5e278ad3b21bbf1dd", "files": ["pyproject.toml", "uv.lock"]}

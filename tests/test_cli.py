@@ -4326,9 +4326,16 @@ def test_plain_dockerfile_run_has_no_install_provenance(capsys, fake_pypi, docke
     plain = run(capsys, "requirements.txt", "-p", "3.13", "-t", "linux-x86_64", *flags)
     code, out, err = run(capsys, "requirements.txt", "--dockerfile", "Dockerfile", *flags)
     if flags == ("--json",):  # the stage read is the only key --dockerfile adds: null, the last one (#888)
-        report = json.loads(out)
-        assert report.pop("dockerfile_stage") is None
-        out = json.dumps(report, indent=2) + "\n"
+
+        def without_axes(report: str) -> str:
+            # targets_from names where each axis came from, so it differs by design: -p and -t there, the image here.
+            data = json.loads(report)
+            assert data.pop("dockerfile_stage", None) is None
+            data.pop("targets_from")
+            return json.dumps(data, indent=2) + "\n"
+
+        plain = (plain[0], without_axes(plain[1]), plain[2])
+        out = without_axes(out)
     assert (code, out, err) == plain
 
 
