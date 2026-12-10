@@ -171,8 +171,11 @@ the lock.
 
 **Python versions outside `requires-python`:** uv only keeps the wheels that can serve the lock's `requires-python`.
 If it leaves out a Python you check (say `==3.13.*`, checked with `-p 3.14t`), wheelgap also looks the lock's PyPI
-packages up on the index, keeps the locked files if a lookup fails, and prints a note. `--offline` skips that
-lookup, with a note that those Pythons may show false gaps.
+packages up on the index, keeps the locked files if a lookup fails, and prints a note. uv also simplifies away
+dependency markers that can't change inside `requires-python`: for such a Python, wheelgap reads each parent's own
+`Requires-Dist` from PyPI and leaves out a package no parent would install there, naming it in a note. A parent it
+can't read keeps its child in the check. `--offline` skips both lookups, with a note that those Pythons may show false
+gaps.
 
 **Dependency selection:** with no selection flags, every project extra and dependency group counts. To match what a
 deployment installs:

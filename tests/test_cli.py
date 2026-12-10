@@ -6939,3 +6939,113 @@ def test_uv_lock_wrong_type_package_metadata_exits_2_with_json_error(
     assert payload["type"] == "SourceError"
     assert expected in payload["message"]
     assert fake_pypi == []
+
+
+# #1039: app -> parentpkg -> childpkg, locked for <3.15 but checked on 3.15. uv simplifies away the edge's
+# `python_version < "3.15"` marker when it writes the lock, so only the parent's own requirements still say it.
+PYPI_FILES_1039 = "https://files.pythonhosted.org/packages/ab/cd"
+PARENT_WHEEL_1039 = "parentpkg-1.0-py3-none-any.whl"
+
+
+@pytest.fixture
+def metadata_files_1039(monkeypatch):
+    """Serve parent wheels' PEP 658 METADATA without a real request, as test_fix's meta fixture does."""
+    import urllib.error
+
+    from wheelgap import pypi
+
+    served = type("MetadataFiles", (), {"files": {}, "calls": []})()
+
+    def fetch_text(url, max_bytes, timeout=20.0, attempts=4, deadline=None):
+        served.calls.append(url)
+        host, _, path = url.removeprefix("https://").partition("/")
+        body = served.files.get(path.rpartition("/")[2]) if host == "files.pythonhosted.org" else None
+        if body is None:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return body.decode()
+
+    monkeypatch.setattr(pypi, "fetch_text", fetch_text)
+    return served
+
+
+def _below_lock_project(tmp_path, python='">=3.10,<3.15"'):
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        f"version = 1\nrequires-python = {python}\n\n"
+        '[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\n'
+        'dependencies = [{ name = "parentpkg" }]\n\n'
+        '[[package]]\nname = "parentpkg"\nversion = "1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        f'wheels = [{{ url = "{PYPI_FILES_1039}/{PARENT_WHEEL_1039}" }}]\n'
+        'dependencies = [{ name = "childpkg" }]\n\n'
+        '[[package]]\nname = "childpkg"\nversion = "1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        f'sdist = {{ url = "{PYPI_FILES_1039}/childpkg-1.0.tar.gz" }}\n',
+        encoding="utf-8",
+    )
+    return str(lock)
+
+
+def _wheel_metadata_1039(requires):
+    return (
+        "\n".join(["Metadata-Version: 2.1", "Name: parentpkg", "Version: 1.0", f"Requires-Dist: {requires}"]) + "\n"
+    ).encode()
+
+
+def _index_1039(monkeypatch):
+    from conftest import FAKE_INDEX
+
+    for name, filename in (
+        ("parentpkg", PARENT_WHEEL_1039),
+        ("childpkg", "childpkg-1.0.tar.gz"),
+    ):
+        monkeypatch.setitem(FAKE_INDEX, name, {"1.0": [{"filename": filename, "url": f"{PYPI_FILES_1039}/{filename}"}]})
+
+
+def test_lock_below_target_python_skips_dependency_the_parent_does_not_need(
+    capsys, tmp_path, fake_pypi, metadata_files_1039, monkeypatch
+):
+    _index_1039(monkeypatch)
+    metadata_files_1039.files[PARENT_WHEEL_1039 + ".metadata"] = _wheel_metadata_1039(
+        'childpkg>=1; python_version < "3.15"'
+    )
+    lock = _below_lock_project(tmp_path)
+
+    code, out, err = run(capsys, lock, "-p", "3.15", "-t", "linux-x86_64")
+
+    assert code == 0, (out, err, metadata_files_1039.calls)
+    assert "childpkg" not in out, out
+    assert 'childpkg on 3.15 not installed (parentpkg only needs it when python_version < "3.15")' in err, err
+    assert f"{PYPI_FILES_1039}/{PARENT_WHEEL_1039}.metadata" in metadata_files_1039.calls
+
+
+@pytest.mark.parametrize(
+    "requires,served",
+    [
+        ("childpkg>=1", True),  # no marker: uv would install it on 3.15
+        ("otherpkg>=1", True),  # the parent says nothing about this child
+        ("childpkg>=1; python_version < '3.15'", False),  # can't read the parent's requirements
+    ],
+)
+def test_lock_below_target_python_keeps_a_gap_it_cannot_rule_out(
+    capsys, tmp_path, fake_pypi, metadata_files_1039, monkeypatch, requires, served
+):
+    _index_1039(monkeypatch)
+    if served:
+        metadata_files_1039.files[PARENT_WHEEL_1039 + ".metadata"] = _wheel_metadata_1039(requires)
+    lock = _below_lock_project(tmp_path)
+
+    code, out, err = run(capsys, lock, "-p", "3.15", "-t", "linux-x86_64")
+
+    assert code == 1 and "childpkg" in out
+    assert "not installed" not in err
+
+
+def test_lock_below_target_python_does_not_fetch_metadata_offline(capsys, tmp_path, metadata_files_1039):
+    lock = _below_lock_project(tmp_path)
+
+    code, out, err = run(capsys, lock, "-p", "3.15", "-t", "linux-x86_64", "--offline")
+
+    assert code == 1 and "childpkg" in out
+    assert "not installed" not in err
+    assert metadata_files_1039.calls == []
