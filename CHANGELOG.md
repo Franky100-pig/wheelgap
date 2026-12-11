@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `wheelgap init` sets up the pull request gate for a requirements file that includes others with `-r` or `-c`: the GitLab job watches them, and the Action's `compare-to` (or the `--no-action` gate) reads them from the base commit too, so a change to `requirements/base.txt` is compared. Includes that are URLs or point outside the project are still refused. (#1047, thanks [@Franky100-pig](https://github.com/Franky100-pig))
+- `--fix` uses the exact earliest Python patch supported by a uv lock when deciding whether to lift a dependency cap, including when multiple targets land on the same release. (#1045, thanks [@dongheun89](https://github.com/dongheun89))
 - `wheelgap lockdown` takes a `pdm.lock`: it prints `only-binary = [":all:"]` and `no-binary = [...]` for the `[tool.pdm.resolution]` table of the project's `pyproject.toml` (PDM 2.15.0 or later; a name in `no-binary` wins over `:all:`), and names the git, path, file and URL dependencies PDM builds whatever the keys say. It's print-only: wheelgap reads neither those keys nor PDM's `PDM_ONLY_BINARY` / `PDM_NO_BINARY` overrides, so there's no `--write`, `--lockdown-format` or Action gate for a pdm.lock, and a `pyproject.toml` that already sets either key is refused. Checked with PDM 2.29.8. (#1044, thanks [@Franky100-pig](https://github.com/Franky100-pig))
 - The CI guide now shows how to add a default-branch workflow badge for wheel coverage.
 - `wheelgap init --no-action` writes a read-only PR gate with hash-pinned wheels and plain shell steps instead of the wheelgap Action.
