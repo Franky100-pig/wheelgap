@@ -789,8 +789,10 @@ the workflows is what the [repo checker](https://wheelgap.github.io/tracker/chec
 repo the same way. A note on stderr names the workflow files the values came from; when a job or a line in them can't
 be read for sure (a `runs-on: ${{ matrix.os }}` expression, a `pypy-3.11` matrix entry), a note says which one, so the
 values it would add aren't silently missing, and the note says the set is the CI's as far as it could be read. A
-workflow that can't be read at all is a note too, and the check goes on with the flags and the defaults. `--json`
-records where each axis came from under `targets_from`, in the shape the MCP `check_project` tool uses:
+workflow file that didn't download, or one past the 20-file cap, is a note too, and the values read from the others
+are said to be the CI's as far as it could be read; when none could be read at all, the check goes on with the flags and
+the defaults. `--json` records where each axis came from under `targets_from`, in the shape the MCP `check_project`
+tool uses:
 
 ```json
 "targets_from": {

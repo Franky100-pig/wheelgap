@@ -2642,6 +2642,9 @@ def github_run(parser: argparse.ArgumentParser, args: argparse.Namespace, projec
         args.ci_files = sorted({f.path for f in (*ci.pythons, *ci.targets)})
         args.ci_findings = target_suggestions_json(ci)
         args.ci_unreadable = [f"{u.path}{f':{u.line}' if u.line else ''}: {u.reason}" for u in ci.unreadable]
+        # A workflow file that didn't download, or one past ghrepo's cap, is a note too: the values below are still
+        # only what could be read (see _check).
+        args.ci_partial = bool(fetched.notes)
         # Nothing above the folder is the repository's, so no search for settings goes past it.
         with contextlib.redirect_stderr(ghrepo.Relabel(sys.stderr, root)), search_ceiling(root):
             return _check(parser, args, project)
@@ -3184,8 +3187,9 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             said = [*(ci_pythons if pythons_from_ci else []), *(platforms if targets_from_ci else [])]
             ci_named: list[str] = getattr(args, "ci_files", None) or []
             ci_where = ", ".join(ci_named[:2]) + (f" and {len(ci_named) - 2} more" if len(ci_named) > 2 else "")
-            # A leg it couldn't read may name more than it says, so the set isn't presented as the repo's own.
-            partial = ", as far as its CI could be read" if unread else ""
+            # A leg it couldn't read, or a workflow file it couldn't fetch, may name more than it says: the set isn't
+            # presented as the repository's own.
+            partial = ", as far as its CI could be read" if (unread or getattr(args, "ci_partial", False)) else ""
             print(f"wheelgap: note: {what} from {ci_where}{partial}: {', '.join(said)}", file=sys.stderr)
         default_platforms = not platforms
         targets = build_targets(

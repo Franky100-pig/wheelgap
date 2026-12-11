@@ -319,6 +319,38 @@ def test_gh_keeps_the_projects_own_declared_environments(github, capsys):
     assert "Pythons from .github/workflows/ci.yml: 3.12, 3.13" in captured.err
 
 
+def test_gh_a_workflow_that_cant_be_downloaded_still_says_the_set_is_partial(github, capsys, monkeypatch):
+    """#1048 review: a file that didn't download is a note of its own, and the values read from the others are still
+    only what could be read."""
+    github.add(
+        "acme/app",
+        {
+            "uv.lock": UV_LOCK,
+            ".github/workflows/ci.yml": WORKFLOW,
+            ".github/workflows/docs.yml": WORKFLOW,
+        },
+    )
+    fetch = pypi.fetch_github_file
+
+    def fetch_file(repo, commit, path, timeout=30.0):
+        if path.endswith(".github/workflows/docs.yml"):
+            raise urllib.error.HTTPError(f"{pypi.GITHUB_RAW}/{repo}/{commit}/{path}", 500, "error", {}, None)  # type: ignore[arg-type]
+        return fetch(repo, commit, path, timeout=timeout)
+
+    monkeypatch.setattr(pypi, "fetch_github_file", fetch_file)
+
+    cli.main(["gh:acme/app", "--json"])
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["targets_from"]["python"]["values"] == ["3.12", "3.13"]
+    assert (
+        "GitHub answered HTTP 500 for .github/workflows/docs.yml in acme/app at aaaaaaaaaaaa: "
+        "the workflows read so far still stand"
+    ) in captured.err
+    assert "Pythons and targets from .github/workflows/ci.yml, as far as its CI could be read" in captured.err
+
+
 def test_gh_json_names_where_the_pythons_and_targets_came_from(github, capsys):
     github.add("acme/app", {"uv.lock": UV_LOCK})
 
