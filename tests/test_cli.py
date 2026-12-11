@@ -6975,10 +6975,10 @@ def metadata_files_1039(monkeypatch):
     return served
 
 
-def _below_lock_project(tmp_path, python='">=3.10,<3.15"', app_deps='[{ name = "parentpkg" }]'):
+def _below_lock_project(tmp_path, python='">=3.10,<3.15"', app_deps='[{ name = "parentpkg" }]', manifest=""):
     lock = tmp_path / "uv.lock"
     lock.write_text(
-        f"version = 1\nrequires-python = {python}\n\n"
+        f"version = 1\nrequires-python = {python}\n{manifest}\n"
         '[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\n'
         f"dependencies = {app_deps}\n\n"
         '[[package]]\nname = "parentpkg"\nversion = "1.0"\n'
@@ -7140,6 +7140,25 @@ def test_lock_below_target_python_keeps_a_child_a_group_may_install(
     assert code == 1, (what, out, err, metadata_files_1039.calls)
     assert "childpkg" in out, (what, out)
     assert "not installed" not in err, (what, err)
+
+
+def test_lock_below_target_python_keeps_a_child_the_locks_override_names(
+    capsys, tmp_path, fake_pypi, metadata_files_1039, monkeypatch
+):
+    """#1046 review: an override replaces every requirement on its package, so uv installs childpkg on 3.15 even
+    though parentpkg only asks for it below 3.15. The documented way to drop a dependency is an override with
+    `sys_platform == 'never'`, and wheelgap doesn't read the override's marker here: it keeps the child."""
+    _index_1039(monkeypatch)
+    metadata_files_1039.files[PARENT_WHEEL_1039 + ".metadata"] = _wheel_metadata_1039(
+        'childpkg>=1; python_version < "3.15"'
+    )
+    lock = _below_lock_project(tmp_path, manifest='[manifest]\noverrides = [{ name = "childpkg" }]\n')
+
+    code, out, err = run(capsys, lock, "-p", "3.15", "-t", "linux-x86_64")
+
+    assert code == 1, (out, err, metadata_files_1039.calls)
+    assert "childpkg" in out, out
+    assert "not installed" not in err, err
 
 
 def test_lock_below_target_python_does_not_fetch_metadata_offline(capsys, tmp_path, metadata_files_1039):

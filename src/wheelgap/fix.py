@@ -861,17 +861,28 @@ class UvParents:
         that doesn't name the child, or a marker wheelgap can't decide all leave the child in place. So does the
         project itself (an editable or virtual package, for which uv records no requirements) when its own edges, in
         any extra or dev group, ask for the child: the project can need it with no condition whatever its parents say.
-        An extra that may be on counts as on here, since uv installs what it asks for.
+        An extra that may be on counts as on here, since uv installs what it asks for. A child the lock's `[manifest]`
+        overrides name is kept too, whatever its parents say: uv replaces every requirement on it with the override's
+        marker, and only that marker's extra part survives.
         """
         packages = source.uv_packages or []
         if len(packages) != len(source.packages):
             return {}
+        manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
+        overrides = manifest.get("overrides", [])
+        overridden = (
+            {key for o in overrides if isinstance(o, dict) and (key := _key(o)) is not None}
+            if isinstance(overrides, list)
+            else set()
+        )
         installed = self.installed(source, target)
         out: dict[str, tuple[str, str]] = {}
         for j in sorted(installed):
             child = source.packages[j]
             if child.key not in keys or not packages[j].get("name"):
                 continue
+            if child.key in overridden:
+                continue  # uv replaces every requirement on it with the override's marker, keeping only its extra
             blockers: list[tuple[str, str]] = []
             for i in sorted(installed):
                 if i == j:
