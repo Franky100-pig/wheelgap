@@ -7090,6 +7090,51 @@ def test_lock_below_target_python_keeps_a_child_a_project_extra_asks_for(
     assert "not installed" not in err, err
 
 
+@pytest.mark.parametrize(
+    ("app_table", "requires", "what"),
+    [
+        # #1046 review: a dev group, which `uv sync` installs unless it's told not to.
+        (
+            '[package.dev-dependencies]\ndev = [{ name = "childpkg" }]\n',
+            'childpkg>=1; python_version < "3.15"',
+            "dev-dependencies.dev",
+        ),
+        # And an extra that may be on: app[docs] asks for parentpkg[x], which asks for childpkg only under extra x.
+        (
+            '[package.optional-dependencies]\ndocs = [{ name = "parentpkg", extra = ["x"] }]\n',
+            'childpkg>=1; extra == "x"',
+            "optional-dependencies.docs",
+        ),
+    ],
+)
+def test_lock_below_target_python_keeps_a_child_a_group_may_install(
+    capsys, tmp_path, fake_pypi, metadata_files_1039, monkeypatch, app_table, requires, what
+):
+    _index_1039(monkeypatch)
+    metadata_files_1039.files[PARENT_WHEEL_1039 + ".metadata"] = _wheel_metadata_1039(requires)
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        'version = 1\nrequires-python = ">=3.10,<3.15"\n\n'
+        '[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\n'
+        'dependencies = [{ name = "parentpkg" }]\n'
+        f"{app_table}\n"
+        '[[package]]\nname = "parentpkg"\nversion = "1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        f'wheels = [{{ url = "{PYPI_FILES_1039}/{PARENT_WHEEL_1039}" }}]\n'
+        'dependencies = [{ name = "childpkg" }]\n\n'
+        '[[package]]\nname = "childpkg"\nversion = "1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        f'sdist = {{ url = "{PYPI_FILES_1039}/childpkg-1.0.tar.gz" }}\n',
+        encoding="utf-8",
+    )
+
+    code, out, err = run(capsys, str(lock), "-p", "3.15", "-t", "linux-x86_64")
+
+    assert code == 1, (what, out, err, metadata_files_1039.calls)
+    assert "childpkg" in out, (what, out)
+    assert "not installed" not in err, (what, err)
+
+
 def test_lock_below_target_python_does_not_fetch_metadata_offline(capsys, tmp_path, metadata_files_1039):
     lock = _below_lock_project(tmp_path)
 

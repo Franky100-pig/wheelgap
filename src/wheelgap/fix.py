@@ -738,11 +738,17 @@ def _edges(package: dict, extras: frozenset[str]) -> list[dict]:
 
 
 def _all_edges(package: dict) -> list[dict]:
-    """A uv.lock package's every dependency edge, including the groups of each extra it declares: for a project,
-    what it asks for even when the extra that asks for it can't be shown to be on (#1039)."""
+    """A uv.lock package's every dependency edge: its dependencies, the group of each extra it declares, and each dev
+    group (which `uv sync` installs unless it's told not to). For a project, what it asks for even when the extra or
+    group that asks for it can't be shown to be on (#1039)."""
     optional = package.get("optional-dependencies", {})
     groups = {name for name in optional if isinstance(name, str)} if isinstance(optional, dict) else set()
-    return _edges(package, frozenset(canonicalize_name(name) for name in groups))
+    out = _edges(package, frozenset(canonicalize_name(name) for name in groups))
+    dev = package.get("dev-dependencies", {})
+    for group in dev.values() if isinstance(dev, dict) else []:
+        if isinstance(group, list):
+            out += [d for d in group if isinstance(d, dict)]
+    return out
 
 
 def _fork_holds(package: dict, target: Target) -> bool:
@@ -844,7 +850,8 @@ class UvParents:
         that reaches it has a requirement whose marker is certainly false there. An unreadable parent, a requirement
         that doesn't name the child, or a marker wheelgap can't decide all leave the child in place. So does the
         project itself (an editable or virtual package, for which uv records no requirements) when its own edges, in
-        any extra, ask for the child: the project can need it with no condition whatever its parents say.
+        any extra or dev group, ask for the child: the project can need it with no condition whatever its parents say.
+        An extra that may be on counts as on here, since uv installs what it asks for.
         """
         packages = source.uv_packages or []
         if len(packages) != len(source.packages):
@@ -863,7 +870,7 @@ class UvParents:
                 name, src = parent.get("name"), parent.get("source")
                 if not isinstance(name, str) or not isinstance(src, dict):
                     break  # nothing here says what it needs: don't claim uv skips the child
-                extras = self._extras(source, i, target, installed)
+                extras = self._asked_extras(source, i, target, installed)
                 if "editable" in src or "virtual" in src:
                     # The project itself, or a virtual package: uv records no Requires-Dist to read, and one of its
                     # extras may be on with no way to tell, so an edge that isn't certainly false keeps the child.
@@ -906,6 +913,22 @@ class UvParents:
                     continue
                 asked = d.get("extra", d.get("extras", []))
                 if isinstance(asked, list) and marker_value(d.get("marker"), target) is True:
+                    found |= {canonicalize_name(e) for e in asked if isinstance(e, str)}
+        return frozenset(found)
+
+    def _asked_extras(self, source: Source, i: int, target: Target, installed: frozenset[int]) -> frozenset[str]:
+        """The extras of package `i` that some installed package asks for on `target`, through any of its edges: its
+        dependencies, the groups of its own extras, and its dev groups, wherever the asking edge's marker isn't
+        certainly false. More than _extras, and deliberately so: a requirement behind an extra that may be on is one uv
+        installs, so excluded_by_marker keeps the child rather than claiming it drops it (#1039)."""
+        packages = source.uv_packages or []
+        found: set[str] = set()
+        for j in installed:
+            for d in _all_edges(packages[j]):
+                if not _narrows_to(d, packages[i]):
+                    continue
+                asked = d.get("extra", d.get("extras", []))
+                if isinstance(asked, list) and marker_value(d.get("marker"), target) is not False:
                     found |= {canonicalize_name(e) for e in asked if isinstance(e, str)}
         return frozenset(found)
 
