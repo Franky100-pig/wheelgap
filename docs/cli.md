@@ -51,9 +51,9 @@ Wrote [tool.wheelgap] to pyproject.toml.
   without it.
 - It never changes what is already there. A `pyproject.toml` that already has `[tool.wheelgap]`, an existing
   `.github/workflows/wheelgap.yml`, or another workflow that already runs the wheelgap Action stops it before anything
-  is written, and so does a `pyproject.toml` that a table added at its end would read differently. So does a folder that
-  isn't a git repository's root, and a requirements file that includes others with `-r` or `-c`, which
-  `compare-to` can't read from git.
+  is written, and so does a `pyproject.toml` that a table added at its end would read differently, or a folder that
+  isn't a git repository's root. A requirements file's `-r` and `-c` includes are followed on both sides of the gate
+  (the GitLab job's `changes` list covers them too); an include that's a URL or points outside the project is refused.
 
 It exits 0 when it wrote the files (or with `--dry-run`, or when you answer no), and 2 when it stopped. A file or
 folder named `init` in the current directory is still checked as an input: `wheelgap ./init` or `wheelgap init` both
@@ -1172,11 +1172,12 @@ the targets you check, and so which packages to let through:
   pip builds a `directory`, `vcs` or non-wheel `archive` entry whatever `--only-binary` says, and uv pip refuses to
   unless `--no-binary` names it, so those are listed. Checked with pip 26.3 and uv 0.13.13.
 
-wheelgap reads neither `poetry.toml`'s installer settings, nor `pyproject.toml`'s `[tool.pdm.resolution]` keys, nor
-an install command's options, so for these three `--lockdown` only prints the plan (no `--write`, no
-`--lockdown-format`), and `--fail-on missing` can't be the gate below: run `wheelgap lockdown` again when the lock
-changes. A Pipfile.lock or pixi.lock is refused: what pipenv and pixi can be told to refuse at install time hasn't
-been checked yet.
+For these three `--lockdown` only prints the plan (no `--write`, no `--lockdown-format`). Once the keys are in
+`poetry.toml`, the check applies them to the poetry.lock (see [inputs](inputs.md#poetrylock)), so `--fail-on missing`
+is the gate below. wheelgap reads neither `pyproject.toml`'s `[tool.pdm.resolution]` keys nor an install command's
+options, so for a pdm.lock or a pylock.toml it can't be: run `wheelgap lockdown` again when the lock changes. A
+Pipfile.lock or pixi.lock is refused: what pipenv and pixi can be told to refuse at install time hasn't been checked
+yet.
 
 The settings are **complete** (exit code 0) when they cover every build on the targets checked. They aren't (exit
 code 1, or 0 with [`--exit-zero`](#exit-zero)) when:

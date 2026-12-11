@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import os
 import re
 import shlex
 import sys
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from . import __version__
 from .cli import read_python_version
-from .sources import SourceError, load_directory
+from .sources import _COMMENT_RE, SourceError, _line_include, load_directory
 from .suggest_targets import Suggestions, snippet, suggest
 from .targets import TargetError, build_targets, parse_python_pin
 
@@ -59,6 +60,7 @@ class Plan:
     workflow: str | None = None  # the workflow file's text, None for a GitLab-only project
     gitlab: str | None = None  # the GitLab job to paste, for a project with a .gitlab-ci.yml
     notes: list[str] = field(default_factory=list)
+    includes: list[str] = field(default_factory=list)  # -r/-c files the gate follows too, relative to root
     refused: list[str] = field(default_factory=list)  # what is already there, so nothing is written
 
 
@@ -100,6 +102,44 @@ def _sources(paths: list[str]) -> str:
     """Where suggestions came from, in a few words: "CI", "Dockerfile" or both."""
     kinds = ["CI" if path.startswith(".github/") or path == ".gitlab-ci.yml" else "Dockerfile" for path in paths]
     return " and ".join(dict.fromkeys(sorted(kinds)))
+
+
+def _included_paths(root: Path, files: tuple[Path, ...]) -> list[tuple[Path, str]]:
+    """Every -r/-c file a requirements file reads, with the include as it's written, following nested includes.
+    sources.Source.read_files leaves -c files out (--fix names them through the input), but the gate must watch and
+    compare them too (#1025). A file outside `root` is returned rather than followed: the caller refuses it, since the
+    gate reads each include from git as well."""
+    out: list[tuple[Path, str]] = []
+    seen: set[Path] = set()
+
+    def walk(path: Path) -> None:
+        resolved = path.resolve()
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except OSError:  # the checker already refuses an include it can't read
+            return
+        for raw in text.splitlines():
+            line = _COMMENT_RE.split(raw, 1)[0].strip()
+            if not line.startswith("-"):
+                continue
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                continue
+            include = _line_include(tokens, path.name)
+            if include is None:
+                continue
+            child = Path(os.path.abspath(path.parent / include[1]))
+            out.append((child, include[1]))
+            if child.resolve().is_relative_to(root.resolve()):
+                walk(child)
+
+    for path in files:
+        walk(path)
+    return out
 
 
 def _pythons(args_python: list[str], pinned: list[str], found: Suggestions) -> tuple[list[str], str]:
@@ -284,11 +324,21 @@ def plan(
     read = source.found.path.relative_to(root).as_posix()
     if not PLAIN_PATH.fullmatch(read):
         raise InitError(f"{read}: the Action can't take a path with spaces or other special characters")
-    if len(source.read_files) > 1 or source.constraint_paths:
-        raise InitError(
-            f"{read} includes other files with -r or -c, and the pull request gate (compare-to) reads only the "
-            "file itself from git; see docs/ci.md for a plain check instead"
-        )
+    # The gate follows -r/-c includes on both sides of compare-to (the old side from git, #1025). Keep the same
+    # set of files the checker read in the plan, and refuse one that isn't a path inside this project.
+    includes: list[str] = []
+    followed = [*_included_paths(root, source.read_files), *((path, path.name) for path in source.constraint_paths)]
+    for path, written in followed:
+        if path.resolve() == source.found.path.resolve():
+            continue
+        try:
+            rel = path.relative_to(root).as_posix()
+        except ValueError:
+            raise InitError(f"{read} includes {written}, outside the project: the gate reads it from git too") from None
+        if not path.resolve().is_relative_to(root.resolve()) or not PLAIN_PATH.fullmatch(rel):
+            raise InitError(f"{rel}: the gate can't take an include outside the project, or with special characters")
+        if rel not in includes:
+            includes.append(rel)
     folder = source.found.path.parent
     pinned = read_python_version(folder)
     found = suggest(root)
@@ -296,6 +346,8 @@ def plan(
         f"couldn't read {u.path}{f':{u.line}' if u.line else ''} ({u.reason}), so nothing was taken from it"
         for u in found.unreadable
     ]
+    if includes:
+        notes.append(f"{read} includes {', '.join(includes)}; the gate follows them on both sides of compare-to")
 
     suggested = found.config()
     if args_target:
@@ -369,7 +421,7 @@ def plan(
                 refused.append(f"{name} already runs the wheelgap Action")
     gitlab = None
     if (root / ".gitlab-ci.yml").is_file():
-        changes = [read] + ([pyproject.relative_to(root).as_posix()] if pyproject.is_file() else [])
+        changes = [read, *includes] + ([pyproject.relative_to(root).as_posix()] if pyproject.is_file() else [])
         if pinned and not python_in_config:  # the job's Python comes from .python-version: run when it changes
             changes.append((folder / ".python-version").relative_to(root).as_posix())
         gitlab = _gitlab(args, version, changes)
@@ -389,6 +441,7 @@ def plan(
         workflow=workflow,
         gitlab=gitlab,
         notes=notes,
+        includes=includes,
         refused=refused,
     )
 

@@ -51,7 +51,7 @@ from .cutoff import before_cutoff, current_time, describe, is_duration, parse_cu
 from .deps import METADATA_MAX_BYTES, _os_family
 from .origin import known_pypi
 from .sources import Package, Source, SourceError, _find_uv_settings, _script_metadata
-from .suggest import DEADLINE, TIMEOUT, Suggestion, _has_wheel, _Seen
+from .suggest import DEADLINE, TIMEOUT, Suggestion, _has_wheel, _requires_pythons, _Seen
 from .targets import Target
 
 UPGRADE, GAP_WHEEL, NONE = "upgrade", "gap_wheel", "none"
@@ -160,7 +160,10 @@ def plan(
                 # #687: in a uv.lock, a parent from PyPI that the project doesn't pin to one release goes into the same
                 # uv lock --upgrade-package command, when the release of it uv would pick lets in a release of the gap
                 # package with the wheel: the one uv would land on, which the check line names (not the nearest).
-                cells.append(Cell(r, t, source, UPGRADE, version=landing, fill=fill, held=blockers))
+                requires = parents.release_python(source, r.package.key, landing, t)
+                cells.append(
+                    Cell(r, t, source, UPGRADE, version=landing, fill=fill, held=blockers, requires_python=requires)
+                )
                 held_instead[id(cells[-1])] = (
                     Cell(r, t, source, GAP_WHEEL, fill=fill)
                     if fill is not None
@@ -241,9 +244,16 @@ def _one_landing(cells: list[Cell], held_instead: dict[int, Cell], parents: UvPa
                 for i in rest
             )
         ):
+            requires = next(
+                (
+                    cells[i].requires_python
+                    for i in indexes
+                    if cells[i].version == landing and cells[i].requires_python is not None
+                ),
+                None,
+            )
             for i in rest:
-                same = cells[i].version == landing  # else the release's Requires-Python isn't known here
-                out[i] = replace(cells[i], version=landing, requires_python=cells[i].requires_python if same else None)
+                out[i] = replace(cells[i], version=landing, requires_python=requires)
         else:
             for i in landed:
                 out[i] = held_instead[id(cells[i])]
@@ -933,6 +943,18 @@ class UvParents:
         wheels = [e.get("url") for e in live if e["filename"].endswith(".whl")]
         return self._requires_in(name if isinstance(name, str) else key, text, wheels, target, note=False)
 
+    def release_python(self, source: Source, key: str, version: str, target: Target) -> tuple[str | None, ...] | None:
+        """Requires-Python for the landing release's live files, from the same cached list pick used."""
+        releases = self._release_lists.get(key)
+        locked = next((i for i, p in enumerate(source.uv_packages or []) if _key(p) == key), None)
+        if releases is None or locked is None or version not in releases or len(source.packages) <= locked:
+            return None
+        try:
+            cutoff = upload_cutoff(source, source.packages[locked], self._time())
+        except ValueError:
+            return None
+        return _requires_pythons(releases, {target: version}, cutoff).get(target)
+
     def has_wheel(self, source: Source, key: str, version: str, target: Target) -> bool:
         """Whether a release of the locked package `key`, looked up by pick(), has a live wheel for `target` that was
         uploaded before uv's exclude-newer for it. False when that can't be told."""
@@ -958,7 +980,7 @@ class UvParents:
         the fetch fails, a specifier asks for a pre-release, an upload time can't be read."""
         packages = source.uv_packages or []
         locked = [i for i, p in enumerate(packages) if _key(p) == key]
-        floor = _lowest_python(source.requires_python)
+        floor = _lowest_lock_patch(source.requires_python)  # #1042: the patch uv's floor names, not a late one
         if (
             not locked
             or floor is None
@@ -1698,10 +1720,44 @@ def _holders(cell: Cell) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _lowest_lock_patch(requires: str | None) -> str | None:
+    """The first stable CPython patch admitted by the lock, not the target's usual late-patch approximation.
+
+    As uv orders lock floors: an exclusive bound sorts below the next patch (`>3.11.0` is Excluded(3.11), under
+    Included(3.11.1)), so `>` reads as `>=` and a `!=` hole doesn't raise the floor:
+    https://github.com/astral-sh/uv/blob/0.13.9/crates/uv-distribution-types/src/requires_python.rs"""
+    if not requires:
+        return None
+    try:
+        spec = SpecifierSet(
+            ",".join(
+                (">=" + clause.version) if clause.operator == ">" else str(clause)
+                for clause in SpecifierSet(requires)
+                if clause.operator != "!="
+            )
+        )
+        candidates = {(2, 7, 0), *((3, minor, 0) for minor in range(50))}
+        # A specifier can start a range, or exclude a patch or whole minor. The first
+        # admitted stable release must be at a boundary or immediately after it.
+        for clause in spec:
+            v = Version(clause.version.removesuffix(".*"))
+            major, minor, patch = (*v.release, 0, 0)[:3]
+            candidates.update(
+                {(major, minor, patch), (major, minor, patch + 1), (major, minor + 1, 0), (major + 1, 0, 0)}
+            )
+        for major, minor, patch in sorted(candidates):
+            text = f"{major}.{minor}.{patch}"
+            if spec.contains(text):
+                return text
+    except (InvalidSpecifier, InvalidVersion):
+        return None
+    return None
+
+
 def _leaves_out_floor(cell: Cell) -> bool:
     """#1038: whether a live file of an upgrade cell's release leaves out the lowest Python a uv.lock covers, by its
     Requires-Python's lower bound (the only bound uv reads). False when that can't be told."""
-    floor = _lowest_python(cell.source.requires_python)
+    floor = _lowest_lock_patch(cell.source.requires_python)
     return (
         floor is not None
         and cell.requires_python is not None
