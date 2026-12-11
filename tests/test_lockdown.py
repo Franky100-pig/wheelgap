@@ -1424,6 +1424,54 @@ def test_poetry_toml_settings_gate_the_check(capsys, tmp_path, poetry_toml, code
         assert "poetry.toml's installer." in err and "POETRY_INSTALLER_ONLY_BINARY" in err
 
 
+@pytest.mark.parametrize(
+    "poetry_toml,code,statuses",
+    [
+        # A list item that isn't a string stays in Poetry's set and names no package (#1050).
+        (
+            "[installer]\nno-binary = [1]\n",
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+        (
+            '[installer]\nno-binary = ["haswheel", 1, true]\n',
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["source"], "Other_Sdist": ["source"]},
+        ),
+        # Poetry reads a table by its keys, so this one names sdistonly.
+        (
+            "[installer]\nonly-binary = {sdistonly = 1}\n",
+            1,
+            {"SdistOnly": ["missing"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+        (
+            '[installer]\nonly-binary = {":all:" = true}\n',
+            1,
+            {"SdistOnly": ["missing"], "haswheel": ["wheel"], "Other_Sdist": ["missing"]},
+        ),
+        # An empty table is no list, like an empty list.
+        (
+            "[installer]\nonly-binary = {}\n",
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+    ],
+)
+def test_poetry_toml_odd_values_are_read_as_poetry_reads_them(capsys, tmp_path, poetry_toml, code, statuses):
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml=poetry_toml)
+    got_code, got, _ = _poetry_gate(capsys, lock)
+    assert (got_code, got) == (code, statuses)
+
+
+def test_poetry_toml_note_says_poetry_1_ignores_only_binary(capsys, tmp_path):
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml='[installer]\nonly-binary = ["other-sdist"]\n')
+    assert "; Poetry 1.x ignores installer.only-binary" in _poetry_gate(capsys, lock)[2]
+    # Poetry 1.x reads no-binary, so a file with only that key gets no such note.
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml='[installer]\nno-binary = ["haswheel"]\n')
+    err = _poetry_gate(capsys, lock)[2]
+    assert "poetry.toml's installer.no-binary applied" in err and "Poetry 1.x" not in err
+
+
 def test_poetry_toml_note_says_when_an_answer_needs_poetry_2_2(capsys, tmp_path):
     lock = _poetry_project(
         tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml='[installer]\nonly-binary = [":all:"]\nno-binary = ["sdistonly"]\n'
@@ -1438,7 +1486,9 @@ def test_poetry_toml_note_says_when_an_answer_needs_poetry_2_2(capsys, tmp_path)
     "poetry_toml,message",
     [
         ("[installer]\nonly-binary = true\n", "[installer] only-binary must be a string or a list of strings"),
-        ("[installer]\nno-binary = [1]\n", "[installer] no-binary must be a string or a list of strings"),
+        ("[installer]\nno-binary = 1\n", "[installer] no-binary must be a string or a list of strings"),
+        ('[installer]\nno-binary = ["haswheel", ["sdistonly"]]\n', "[installer] no-binary must be a string or a list"),
+        ('[installer]\nonly-binary = [{name = "haswheel"}]\n', "[installer] only-binary must be a string or a list"),
         ('installer = "x"\n', "installer must be a table"),
         ("not toml [", "can't read it for its installer settings"),
     ],

@@ -290,10 +290,14 @@ as `private index`.
 package `only-binary` covers (`:all:`, or its name) is `missing` where it has no wheel, and one `no-binary` covers
 never takes a wheel, but a name in one list wins over the other's `:all:`. A string value is read as Poetry reads it
 (comma-separated names, `true` for `:all:`); in a list, Poetry matches only names written in canonical form, as
-`poetry config` writes them, and so does wheelgap. A `poetry.toml` that can't be read, or a value Poetry would fail on,
-is an error. `POETRY_INSTALLER_ONLY_BINARY`, `POETRY_INSTALLER_NO_BINARY` and Poetry's global config aren't read, and a
-note on stderr says so whenever the file sets either key; it also says when an answer depends on Poetry 2.2.0, since
-2.0 and 2.1 refuse both files of a package named in one list while the other is `:all:`.
+`poetry config` writes them, and so does wheelgap. Odd values are read as Poetry 2.5.3 reads them too: a list item
+that isn't a string (`[1]`) names no package, and a table is read by its keys. A `poetry.toml` that can't be read, or a
+value Poetry would fail on (`true`, a number, a list or table inside a list), is an error.
+`POETRY_INSTALLER_ONLY_BINARY`, `POETRY_INSTALLER_NO_BINARY` and Poetry's global config aren't read, and a
+note on stderr says so whenever the file sets either key; it also says that Poetry 1.x ignores `only-binary` when the
+file sets it, and when an answer depends on Poetry 2.2.0, since 2.0 and 2.1 refuse both files of a package named in one
+list while the other is `:all:`. [`wheelgap diff`](diff.md#git-refs) reads the `poetry.toml` beside a `REF:poetry.lock`
+at that ref, so both sides are checked with their own settings.
 
 **Lock versions before 2.1** (all of Poetry 1.x) record markers only on dependency edges, so wheelgap walks the
 dependency graph from the packages nothing depends on and from the dependencies declared in the `pyproject.toml`
