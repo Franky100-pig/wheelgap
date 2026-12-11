@@ -1659,7 +1659,12 @@ def parse_poetry_lock(path: Path) -> Source:
 def _poetry_filter(config: Path, key: str, value: object) -> frozenset[str]:
     """An [installer] only-binary or no-binary value as Poetry's PackageFilterPolicy holds it (Poetry 2.5.3): a
     string is split on commas, each name canonicalized, and "true"/"1" mean :all:, "false"/"0" :none:; a list is
-    taken as it is, so a name in it matches only when written in canonical form (as `poetry config` writes it)."""
+    taken as it is, so a name in it matches only when written in canonical form (as `poetry config` writes it).
+
+    Poetry puts whatever the value holds in a frozenset and looks package names up in it, which decides the odd
+    values too (checked with Poetry 2.5.3): a list item that isn't a string (`[1]`, `[true]`) stays in the set and
+    matches no package, so it is dropped here; a table is read by its keys, `{":all:" = true}` included; a list or
+    table inside a list, a number and `true` make Poetry fail, on a TypeError."""
     if not value and not isinstance(value, str) or value == "":
         return frozenset()  # Poetry reads false, an empty list or an empty string as no list
     if isinstance(value, str):
@@ -1667,9 +1672,11 @@ def _poetry_filter(config: Path, key: str, value: object) -> frozenset[str]:
             return frozenset([":all:" if value in ("true", "1") else ":none:"])
         names = [n for v in value.split(",") if (n := v.strip())]
         return frozenset(n if re.match(r":(all|none):", n) else canonicalize_name(n) for n in names)
-    if isinstance(value, list) and all(isinstance(n, str) for n in value):
+    if isinstance(value, list) and not any(isinstance(n, (list, dict)) for n in value):
+        return frozenset(n for n in value if isinstance(n, str))
+    if isinstance(value, dict):
         return frozenset(value)
-    # Poetry fails on anything else (true, a number) when it installs.
+    # Poetry fails on anything else (true, a number, a list inside the list) when it installs.
     raise SourceError(f"{config}: [installer] {key} must be a string or a list of strings")
 
 
@@ -1710,6 +1717,8 @@ def _poetry_build_restrictions(path: Path, source: Source) -> None:
         "POETRY_INSTALLER_NO_BINARY override them, and a key it leaves out can come from Poetry's global config, "
         "which wheelgap doesn't read"
     )
+    if only:
+        note += "; Poetry 1.x ignores installer.only-binary"
     if relies_on_22:
         note += "; Poetry 2.0 and 2.1 refuse both files of a package named in one list while the other is :all:"
     source.poetry_build_note = note

@@ -198,6 +198,220 @@ def test_gh_reads_the_repos_tool_wheelgap(github, capsys):
     assert [t["label"] for t in report["targets"]] == ["win-arm64"]
 
 
+WORKFLOW = b"""\
+name: CI
+on: [push]
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+"""
+
+
+def test_gh_takes_pythons_and_targets_from_its_workflows(github, capsys):
+    github.add(
+        "acme/app",
+        {
+            "uv.lock": UV_LOCK,
+            "pyproject.toml": b'[project]\nname = "app"\nversion = "1"\n',
+            ".github/workflows/ci.yml": WORKFLOW,
+        },
+    )
+
+    cli.main(["gh:acme/app", "--json"])
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert {(t["python"], t["platform"]) for t in report["targets"]} == {
+        ("3.12", "linux-x86_64"),
+        ("3.12", "win-amd64"),
+        ("3.13", "linux-x86_64"),
+        ("3.13", "win-amd64"),
+    }
+    assert report["targets_from"] == {
+        "python": {
+            "source": "CI",
+            "values": ["3.12", "3.13"],
+            "findings": report["targets_from"]["python"]["findings"],
+        },
+        "targets": {
+            "source": "CI",
+            "values": ["linux-x86_64", "win-amd64"],
+            "findings": report["targets_from"]["targets"]["findings"],
+        },
+    }
+    assert {f["file"] for f in report["targets_from"]["python"]["findings"]} == {".github/workflows/ci.yml"}
+    assert "fetched pyproject.toml, uv.lock, .github/workflows/ci.yml" in captured.err
+    assert "Pythons and targets from .github/workflows/ci.yml: 3.12, 3.13, linux-x86_64, win-amd64" in captured.err
+
+
+# Shaped like pallets/flask's tests.yml: a matrix with an `os` expression, which the workflow reader refuses to guess.
+FLASK_WORKFLOW = b"""\
+name: Tests
+on: [push, pull_request]
+jobs:
+  tests:
+    name: ${{ matrix.name || matrix.python }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    strategy:
+      matrix:
+        include:
+          - {python: '3.15'}
+          - {python: '3.14'}
+          - {python: '3.14t'}
+          - {name: Windows, python: '3.14', os: windows-latest}
+          - {name: PyPy, python: 'pypy-3.11'}
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+"""
+
+
+def test_gh_says_what_of_the_ci_it_could_not_read(github, capsys):
+    """#1048 review: the Windows and macOS legs of a matrix like flask's are dropped, so the answer must say so
+    instead of presenting the rest as the repository's own Pythons and targets."""
+    github.add(
+        "acme/app",
+        {"uv.lock": UV_LOCK, ".github/workflows/tests.yml": FLASK_WORKFLOW},
+    )
+
+    cli.main(["gh:acme/app", "--json"])
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["targets_from"]["python"]["values"] == ["3.14", "3.14t", "3.15"]
+    assert "targets" not in report["targets_from"]  # nothing readable named a platform: the defaults stand
+    assert (
+        ".github/workflows/tests.yml:6: job tests: runs-on: ${{ matrix.os || 'ubuntu-latest' }} is an expression, "
+        "so what it names isn't checked"
+    ) in captured.err
+    assert "python-version pypy-3.11 isn't a CPython version wheelgap can read" in captured.err
+    assert "Pythons from .github/workflows/tests.yml, as far as its CI could be read: 3.14, 3.14t, 3.15" in captured.err
+
+
+def test_gh_keeps_the_projects_own_declared_environments(github, capsys):
+    """#1048 review: [tool.uv] required-environments is the project's own word on its targets, so it wins over CI."""
+    github.add(
+        "acme/app",
+        {
+            "uv.lock": UV_LOCK,
+            "pyproject.toml": b'[project]\nname = "app"\nversion = "1"\n[tool.uv]\n'
+            b"required-environments = [\"platform_machine == 'ARM64' and sys_platform == 'win32'\"]\n",
+            ".github/workflows/ci.yml": WORKFLOW,
+        },
+    )
+
+    cli.main(["gh:acme/app", "--json"])
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert {t["platform"] for t in report["targets"]} == {"win-arm64"}
+    assert report["targets_from"]["targets"]["source"] == "pyproject.toml [tool.uv] required-environments"
+    assert "targets from .github/workflows" not in captured.err  # the Pythons still come from CI
+    assert "Pythons from .github/workflows/ci.yml: 3.12, 3.13" in captured.err
+
+
+def test_gh_a_workflow_that_cant_be_downloaded_still_says_the_set_is_partial(github, capsys, monkeypatch):
+    """#1048 review: a file that didn't download is a note of its own, and the values read from the others are still
+    only what could be read."""
+    github.add(
+        "acme/app",
+        {
+            "uv.lock": UV_LOCK,
+            ".github/workflows/ci.yml": WORKFLOW,
+            ".github/workflows/docs.yml": WORKFLOW,
+        },
+    )
+    fetch = pypi.fetch_github_file
+
+    def fetch_file(repo, commit, path, timeout=30.0):
+        if path.endswith(".github/workflows/docs.yml"):
+            raise urllib.error.HTTPError(f"{pypi.GITHUB_RAW}/{repo}/{commit}/{path}", 500, "error", {}, None)  # type: ignore[arg-type]
+        return fetch(repo, commit, path, timeout=timeout)
+
+    monkeypatch.setattr(pypi, "fetch_github_file", fetch_file)
+
+    cli.main(["gh:acme/app", "--json"])
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["targets_from"]["python"]["values"] == ["3.12", "3.13"]
+    assert (
+        "GitHub answered HTTP 500 for .github/workflows/docs.yml in acme/app at aaaaaaaaaaaa: "
+        "the workflows read so far still stand"
+    ) in captured.err
+    assert "Pythons and targets from .github/workflows/ci.yml, as far as its CI could be read" in captured.err
+
+
+def test_gh_json_names_where_the_pythons_and_targets_came_from(github, capsys):
+    github.add("acme/app", {"uv.lock": UV_LOCK})
+
+    cli.main(["gh:acme/app", "-p", "3.13", "-t", "linux-x86_64", "--json"])
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["targets_from"] == {
+        "python": {"source": "-p", "values": ["3.13"]},
+        "targets": {"source": "-t", "values": ["linux-x86_64"]},
+    }
+
+
+def test_gh_flags_win_over_the_workflows(github, capsys):
+    github.add(
+        "acme/app",
+        {"uv.lock": UV_LOCK, ".github/workflows/ci.yml": WORKFLOW},
+    )
+
+    cli.main(["gh:acme/app", "-p", "3.13", "-t", "linux-x86_64", "--json"])
+
+    captured = capsys.readouterr()
+    assert {t["label"] for t in json.loads(captured.out)["targets"]} == {"linux-x86_64"}
+    assert "from .github/workflows" not in captured.err  # they weren't used, so nothing is claimed
+    # Fetched all the same: the file list names it, and only its targets went unused.
+    assert ".github/workflows/ci.yml" in captured.err
+
+
+def test_gh_without_workflows_reads_nothing_more(github, capsys):
+    github.add("acme/app", {"uv.lock": UV_LOCK})
+
+    cli.main(["gh:acme/app", "-p", "3.13", "-t", "linux-x86_64"])
+
+    captured = capsys.readouterr()
+    assert "from .github" not in captured.err
+    assert github.calls == [
+        "https://api.github.com/repos/acme/app",
+        "https://api.github.com/repos/acme/app/commits/main",
+        f"https://api.github.com/repos/acme/app/git/trees/{SHA}",
+        f"https://raw.githubusercontent.com/acme/app/{SHA}/uv.lock",
+    ]
+
+
+def test_gh_a_workflow_that_cant_be_read_falls_back_with_a_note(github, capsys, monkeypatch):
+    github.add("acme/app", {"uv.lock": UV_LOCK, ".github/workflows/ci.yml": WORKFLOW})
+    ask = pypi.fetch_github_json
+
+    def fetch_json(path, timeout=20.0):
+        if ".github" in path:
+            raise urllib.error.HTTPError(f"{pypi.GITHUB_API}{path}", 500, "error", {}, None)  # type: ignore[arg-type]
+        return ask(path, timeout=timeout)
+
+    monkeypatch.setattr(pypi, "fetch_github_json", fetch_json)
+
+    code = cli.main(["gh:acme/app", "-p", "3.13", "-t", "linux-x86_64", "--json"])
+
+    captured = capsys.readouterr()
+    assert code == 1  # the lock still says what it says: a workflow is a suggestion, never the answer
+    assert "GitHub answered HTTP 500 for .github in acme/app at aaaaaaaaaaaa: its CI isn't read" in captured.err
+    assert {t["label"] for t in json.loads(captured.out)["targets"]} == {"linux-x86_64"}
+
+
 @pytest.mark.parametrize(
     ("files", "message"),
     [

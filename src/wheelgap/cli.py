@@ -1224,6 +1224,7 @@ def report_json(
     tracker_urls: dict[int, str] | None = None,
     lockdown_gate: dict[str, object] | None = None,
     github: dict[str, object] | None = None,
+    targets_from: dict[str, object] | None = None,
 ) -> str:
     multi_py = len({t.python for t in targets}) > 1
     gaps = [r for r in rows if not r.ok]
@@ -1376,6 +1377,8 @@ def report_json(
         report["github"] = github
         for entry in directory_inputs or []:  # the folder was a temporary one, gone by now
             entry["directory"] = f"gh:{github['repo']}@{github['commit']}"
+    if targets_from:  # where the Pythons and platforms came from, as check_project's targets_from says it
+        report["targets_from"] = targets_from
     return json.dumps(report, indent=2)
 
 
@@ -2627,11 +2630,31 @@ def github_run(parser: argparse.ArgumentParser, args: argparse.Namespace, projec
             f"fetched {', '.join(fetched.files)}",
             file=sys.stderr,
         )
+        for note in fetched.notes:  # a workflow that couldn't be read only costs the targets it would suggest
+            print(f"wheelgap: note: {spec}: {note}", file=sys.stderr)
         args.inputs = [str(root)]
         args.github = fetched.json()
+        # The workflows just fetched say which Pythons and platforms the repository's CI checks, as on the repo
+        # checker page. They come last, after the project's own words: -p, -t, [tool.wheelgap], .python-version and
+        # [tool.uv] required-environments all win (see _check).
+        ci = suggest_targets(root)
+        args.ci_config = ci.config() if (ci.pythons or ci.targets) else {}
+        args.ci_files = sorted({f.path for f in (*ci.pythons, *ci.targets)})
+        args.ci_findings = target_suggestions_json(ci)
+        args.ci_unreadable = [f"{u.path}{f':{u.line}' if u.line else ''}: {u.reason}" for u in ci.unreadable]
+        # A workflow file that didn't download, or one past ghrepo's cap, is a note too: the values below are still
+        # only what could be read (see _check).
+        args.ci_partial = bool(fetched.notes)
         # Nothing above the folder is the repository's, so no search for settings goes past it.
         with contextlib.redirect_stderr(ghrepo.Relabel(sys.stderr, root)), search_ceiling(root):
             return _check(parser, args, project)
+
+
+def _ci_list(config: dict[str, object], key: str) -> list[str]:
+    """A `gh:` repository's CI workflows' Pythons or targets (`suggest_targets.Suggestions.config()`), as strings:
+    empty when the workflows say nothing wheelgap can read."""
+    value = config.get(key)
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
 def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: Path | None) -> int:
@@ -2808,6 +2831,9 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
     uv_syncs: dict[tuple[int, Path], tuple[bool, Path, str | None, Path | None]] = {}
     image: ImageTarget | None = None
     unknown_image: UnknownImageError | None = None
+    # Where a Dockerfile or --from-log set an axis, for --json's targets_from: -p and -t are the only flags.
+    python_named_by: str | None = None
+    targets_named_by: str | None = None
     # What the Dockerfile answer leaves out, for --json's dockerfile_notes: {"dockerfile", "line", "kind", "message"}.
     dockerfile_notes: list[dict[str, object]] = []
     inputs_report = InputsReport()
@@ -3008,6 +3034,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 if docker_musl and args.target:
                     args.target = [musl_docker_names(item) for item in args.target]
                 config.update(python=[image.python_spec], targets=[image.platform])
+                python_named_by = targets_named_by = args.dockerfile
                 config.update({k: v for k, v in (("glibc", image.glibc), ("musl", image.musl)) if v})
         # A `uv sync` line's copied .python-version picks the Python its lock installs for: that Python must be
         # checked, as a venv's must be, and the answer can't split Pythons between the sync and other installs.
@@ -3075,13 +3102,16 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                         "such as -p 3.13 -t win-arm64 (or --dockerfile for a docker build)"
                     )
                 args.python = [logged.python]
+                python_named_by = f"--from-log ({logged.python_from})"
                 assumed_python = f"from the log's {logged.python_from}"
             if not args.target:
                 if logged.platform is not None:  # a macOS or Windows pip build path, never a Linux one
                     args.target = [logged.platform]
+                    targets_named_by = f"--from-log ({logged.platform_from})"
                     assumed_platform = f"from the log's {logged.platform_from}"
                 else:
                     args.target = [running_platform()]
+                    targets_named_by = "this machine's platform"
                     assumed_platform = "this machine's platform"
                     this_machine = True
             python_shown = ", ".join(item.strip() for value in args.python for item in value.split(",") if item.strip())
@@ -3099,24 +3129,68 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             from_log_assumed = f"checked {py_part} on {plat_part}; {advice}"
             print(f"wheelgap: note: {from_log_assumed}", file=sys.stderr)
         glibc_version, musl_version = libc_versions(args, config)
-        pythons = (
-            args.python
-            or config.get("python")
-            or read_python_version(project_dir(config_inputs or ([str(project)] if project else [])))
-            or []
-        )
+        ci: dict[str, object] = getattr(args, "ci_config", None) or {}  # gh:: the repo's CI, at the fetched commit
+        ci_pythons = _ci_list(ci, "python")
+        ci_targets = _ci_list(ci, "targets")
+        ci_findings: dict[str, object] = getattr(args, "ci_findings", None) or {}
+        pinned = read_python_version(project_dir(config_inputs or ([str(project)] if project else [])))
+        pythons = args.python or config.get("python") or pinned or ci_pythons or []
+        pythons_from_ci = not args.python and not config.get("python") and not pinned and bool(ci_pythons)
         default_python = not pythons  # the running one: a lock that doesn't cover it says so (#816)
         pythons = pythons or [running_python()]
         platforms = args.target or config.get("targets", [])
+        declared: list[str] = []
         if not platforms and pyproject:
-            platforms = load_uv_targets(pyproject, pythons)
-            if platforms and not quiet:
+            declared = load_uv_targets(pyproject, pythons)
+            platforms = declared
+            if declared and not quiet:
                 note = (
-                    f"wheelgap: note: targets from {pyproject} [tool.uv] required-environments: {', '.join(platforms)}"
+                    f"wheelgap: note: targets from {pyproject} [tool.uv] required-environments: {', '.join(declared)}"
                 )
-                if any(p.startswith("musl-") for p in platforms):
+                if any(p.startswith("musl-") for p in declared):
                     note += "; Linux markers select both glibc and musl targets"
                 print(note, file=sys.stderr)
+        targets_from_ci = not platforms and bool(ci_targets)
+        if targets_from_ci:
+            platforms = ci_targets
+        # Where each axis came from, as check_project's targets_from says it for a folder (#1023).
+        provenance: dict[str, object] = {}
+        if python_named_by is not None:  # a Dockerfile's image, or --from-log
+            provenance["python"] = {"source": python_named_by, "values": pythons}
+        elif args.python:
+            provenance["python"] = {"source": "-p", "values": pythons}
+        elif config.get("python"):
+            provenance["python"] = {"source": "pyproject.toml [tool.wheelgap]", "values": pythons}
+        elif pinned:
+            provenance["python"] = {"source": ".python-version", "values": pythons}
+        elif pythons_from_ci:
+            provenance["python"] = {"source": "CI", "values": ci_pythons, "findings": ci_findings.get("python", [])}
+        if targets_named_by is not None:
+            provenance["targets"] = {"source": targets_named_by, "values": platforms}
+        elif args.target:
+            provenance["targets"] = {"source": "-t", "values": platforms}
+        elif config.get("targets"):
+            provenance["targets"] = {"source": "pyproject.toml [tool.wheelgap]", "values": platforms}
+        elif declared:
+            provenance["targets"] = {
+                "source": "pyproject.toml [tool.uv] required-environments",
+                "values": declared,
+            }
+        elif targets_from_ci:
+            provenance["targets"] = {"source": "CI", "values": ci_targets, "findings": ci_findings.get("targets", [])}
+        if pythons_from_ci or targets_from_ci:
+            # Said whether or not --quiet: like the commit the files were read at, this says what was checked and why.
+            unread = getattr(args, "ci_unreadable", None) or []
+            for why in unread:
+                print(f"wheelgap: note: {why}, so what it names isn't checked", file=sys.stderr)
+            what = " and ".join(n for n, used in (("Pythons", pythons_from_ci), ("targets", targets_from_ci)) if used)
+            said = [*(ci_pythons if pythons_from_ci else []), *(platforms if targets_from_ci else [])]
+            ci_named: list[str] = getattr(args, "ci_files", None) or []
+            ci_where = ", ".join(ci_named[:2]) + (f" and {len(ci_named) - 2} more" if len(ci_named) > 2 else "")
+            # A leg it couldn't read, or a workflow file it couldn't fetch, may name more than it says: the set isn't
+            # presented as the repository's own.
+            partial = ", as far as its CI could be read" if (unread or getattr(args, "ci_partial", False)) else ""
+            print(f"wheelgap: note: {what} from {ci_where}{partial}: {', '.join(said)}", file=sys.stderr)
         default_platforms = not platforms
         targets = build_targets(
             pythons,
@@ -4299,6 +4373,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 if lockdown_plan is None and os.environ.get(lockdown.ACTION_VARIABLE) == "1"
                 else None,
                 github=getattr(args, "github", None),
+                targets_from=provenance or None,
             )
         )
         return code

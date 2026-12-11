@@ -1115,7 +1115,8 @@ def read_git_ref(ref: str, path: str, into: Path) -> str:
     takes its direct dependencies from pyproject.toml, and a uv.lock its no-build and no-binary settings from either,
     so leaving them behind would change the answer for that side. So does its .python-version, which (without -p)
     says which Python that side runs on (#870). A requirements file's -r/-c includes come along too, for the same
-    reason (#1025).
+    reason (#1025), and so does a poetry.lock's poetry.toml, for its installer.only-binary and installer.no-binary
+    (#1050).
     """
     done = _git_blob(ref, path)
     if done.returncode != 0:
@@ -1130,7 +1131,10 @@ def read_git_ref(ref: str, path: str, into: Path) -> str:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(done.stdout)
     folder = posixpath.dirname(posix)
-    for config in ("pyproject.toml", "uv.toml", ".python-version"):
+    configs = ["pyproject.toml", "uv.toml", ".python-version"]
+    if out.name == "poetry.lock":  # the only input whose check reads it
+        configs.append("poetry.toml")
+    for config in configs:
         if out.name == config:
             continue
         found = _git_blob(ref, f"{folder}/{config}" if folder else config)

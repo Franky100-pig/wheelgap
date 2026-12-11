@@ -207,7 +207,8 @@ wheelgap diff origin/main:uv.lock uv.lock -p 3.15 -t linux-x86_64,win-arm64 --fi
 
 Either input can be a git `REF:PATH` (`origin/main:uv.lock`, `HEAD~1:poetry.lock`) when no file or folder of that name
 exists: wheelgap reads it with git into a temporary folder under the same file name (with the `pyproject.toml` beside
-it at that ref, if any), so its format is detected and read as usual. `PATH` is relative to the repository root: use
+it at that ref, if any, and a `poetry.lock`'s `poetry.toml`; none at that ref means no settings on that side), so its
+format is detected and read as usual. `PATH` is relative to the repository root: use
 `REF:./uv.lock` from a subfolder. In a shallow CI checkout, fetch the base ref first. A ref or path git can't find exits
 2 with git's message, and so does a missing `git`.
 

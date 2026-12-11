@@ -11,6 +11,10 @@ setup.py or setup.cfg, whose presence makes the root a project of its own). The 
 What the root alone can't answer is refused (exit 2), never guessed: an input only a subfolder has, a file with nothing
 to check, a requirements file that includes a file that wasn't fetched, a symlink, and settings that would send
 lookups somewhere else. Nothing in the files runs. No token is sent, so only public repositories can be read.
+
+Its GitHub Actions workflows are fetched too (`.github/workflows/*.yml` and `*.yaml`), because `--suggest-targets`
+reads them from a checkout and the repo checker page reads them to pick the Pythons and platforms to check. They only
+suggest: a fetch that fails is a note, and the check goes on with what `-p`, `-t` and `[tool.wheelgap]` say.
 """
 
 from __future__ import annotations
@@ -37,7 +41,9 @@ INPUTS = (*LOCKFILES, "pyproject.toml")
 SETTINGS = ("uv.toml", "pdm.toml", ".python-version", "setup.py", "setup.cfg")
 REQUIREMENTS_SUFFIXES = (".txt", ".in")
 PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]{1,200}", re.ASCII)
+WORKFLOW_SUFFIXES = (".yml", ".yaml")  # the names GitHub Actions runs
 MAX_FILES = 60
+MAX_WORKFLOW_FILES = 20  # enough for a repository's CI, and the file list's cap still applies on top
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 # [tool.wheelgap] keys that would send lookups to, or read, a place the repository names.
 FOLLOWS = ("index-url", "pyodide-lock")
@@ -53,6 +59,7 @@ class Fetched:
     ref: str  # as given, or the default branch
     commit: str  # the full SHA everything was read at
     files: list[str] = field(default_factory=list)  # fetched, from the root, with /
+    notes: list[str] = field(default_factory=list)  # what couldn't be read, but didn't stop the check
 
     def json(self) -> dict[str, object]:
         return {"repo": self.repo, "ref": self.ref, "commit": self.commit, "files": self.files}
@@ -85,7 +92,7 @@ def _ask(call, what: str, missing: str):
         if e.code in (403, 429):
             raise GitHubError(
                 f"GitHub refused {what} (HTTP {e.code}). Without a token it allows 60 requests an hour from one "
-                "address, and each gh: check uses 3 or 4; try again later"
+                "address, and each gh: check uses 3 or 4, plus one per CI workflow file; try again later"
             ) from None
         raise GitHubError(f"GitHub answered HTTP {e.code} for {what}") from None
     except pypi.ResponseTooLarge:
@@ -112,6 +119,79 @@ def _wanted(folder: str, name: str) -> bool:
     # requirements*.lock too: `wheelgap DIR` names one beside a pyproject.toml it read (other_requirements).
     other_requirements = name.startswith("requirements") and name.endswith((*REQUIREMENTS_SUFFIXES, ".lock"))
     return name in INPUTS or name in SETTINGS or (other_requirements and not name.endswith(".py.lock"))
+
+
+def _tree_of(entries: list[dict], name: str) -> str | None:
+    """The sha of the folder `name` among `entries`, or None when there's no such folder (a file of that name, or
+    nothing at all, is the same here: there's nothing to read inside it)."""
+    for entry in entries:
+        if entry["path"] == name and entry.get("type") == "tree" and isinstance(entry.get("sha"), str):
+            return entry["sha"]
+    return None
+
+
+def _workflows(repo: str, commit: str, listing: object, at: str, notes: list[str]) -> list[tuple[str, bytes]]:
+    """The GitHub Actions workflows at `commit`: `.github/workflows/*.yml` and `*.yaml`, read through two more tree
+    listings and one request per file. `--suggest-targets` reads the same files from a checkout, so a `gh:` check can
+    name the Pythons and platforms a repository's CI does, as the repo checker page does.
+
+    Whatever fails here is a note and nothing more: the workflows only suggest targets, so a repository whose CI can't
+    be read is still checked, with the answer `-p` and `-t` (or the defaults) give."""
+    try:
+        dot_github = _tree_of(_entries(listing, f"the root of {at}"), ".github")
+        if dot_github is None:
+            return []
+        inside = _entries(
+            _ask(
+                lambda: pypi.fetch_github_json(f"/repos/{repo}/git/trees/{dot_github}"),
+                f".github in {at}",
+                f"GitHub has no file list for .github in {at}",
+            ),
+            f".github in {at}",
+        )
+        if (workflows := _tree_of(inside, "workflows")) is None:
+            return []
+        found = _entries(
+            _ask(
+                lambda: pypi.fetch_github_json(f"/repos/{repo}/git/trees/{workflows}"),
+                f".github/workflows in {at}",
+                f"GitHub has no file list for .github/workflows in {at}",
+            ),
+            f".github/workflows in {at}",
+        )
+    except GitHubError as e:
+        notes.append(f"{e}: its CI isn't read, so pass -p and -t (or say both in [tool.wheelgap])")
+        return []
+    wanted = [
+        entry
+        for entry in found
+        if entry.get("type") == "blob"
+        and isinstance(entry.get("path"), str)
+        and entry["path"].endswith(WORKFLOW_SUFFIXES)
+        and PLAIN_NAME.fullmatch(entry["path"]) is not None
+        and entry.get("mode") != "120000"
+    ]
+    if len(wanted) > MAX_WORKFLOW_FILES:
+        notes.append(
+            f".github/workflows in {at} has {len(wanted)} workflow files; its first {MAX_WORKFLOW_FILES} are read "
+            "for targets"
+        )
+        wanted = wanted[:MAX_WORKFLOW_FILES]
+    files: list[tuple[str, bytes]] = []
+    for entry in wanted:
+        path = f".github/workflows/{entry['path']}"
+        try:
+            data = _ask(
+                lambda: pypi.fetch_github_file(repo, commit, path),  # noqa: B023 (called here)
+                f"{path} in {at}",
+                f"{path} in {at}",
+            )
+        except GitHubError as e:
+            notes.append(f"{e}: the workflows read so far still stand")
+            continue
+        if isinstance(data, bytes):
+            files.append((path, data))
+    return files
 
 
 def fetch(spec: str, root: Path) -> Fetched:
@@ -196,7 +276,13 @@ def fetch(spec: str, root: Path) -> Fetched:
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    fetched = Fetched(repo, named, commit, [path for path, _ in files])
+    notes: list[str] = []
+    for path, data in _workflows(repo, commit, listing, at, notes):
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        files.append((path, len(data)))
+    fetched = Fetched(repo, named, commit, [path for path, _ in files], notes)
     verify(root, at)
     return fetched
 
