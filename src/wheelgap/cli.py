@@ -3355,6 +3355,8 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             check_report_targets(source, targets)
             if source.pdm_target_note and not quiet:
                 print(f"wheelgap: note: {source.pdm_target_note}", file=sys.stderr)
+            if source.poetry_build_note and not quiet:
+                print(f"wheelgap: note: {source.poetry_build_note}", file=sys.stderr)
             if source.found is not None:
                 for line in directory_notes(source.found):  # always: the file read isn't the one the name promises
                     print(f"wheelgap: note: {line}", file=sys.stderr)

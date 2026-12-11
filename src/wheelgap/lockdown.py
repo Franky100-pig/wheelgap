@@ -216,7 +216,7 @@ def existing_settings(source: Source) -> str | None:
         if found is not None and (keys := [k for k in _UV_BUILD_RESTRICTIONS if k in found[1]]):
             return f"{already}: {found[0]} sets {', '.join(keys)}"
     elif source.kind == POETRY:
-        # The check doesn't apply poetry.toml's installer settings, so a plan over them would be wrong.
+        # Settings already in poetry.toml: like a uv project's, they'd make the check's view differ from the plan's.
         if keys := _poetry_build_settings(source):
             return f"{already}: poetry.toml sets {', '.join(f'installer.{k}' for k in keys)}"
     elif source.kind == PDM:
@@ -1096,18 +1096,25 @@ def text_lines(
             )
         )
         return out
-    if plan.installer in (POETRY, PDM) or plan.command is not None:
+    if plan.installer == PDM or plan.command is not None:
         what = (
-            "poetry.toml's installer settings"
-            if plan.installer == POETRY
-            else "pyproject.toml's [tool.pdm.resolution] keys"
-            if plan.installer == PDM
-            else "an install command's options"
+            "pyproject.toml's [tool.pdm.resolution] keys" if plan.installer == PDM else "an install command's options"
         )
         out.append(
             dim(
                 f"wheelgap doesn't read {what}, so `wheelgap --fail-on missing` can't be the gate for these: run "
                 "wheelgap lockdown again when the lock changes, and a package that newly has to build is in its list."
+            )
+        )
+        return out
+    if plan.installer == POETRY:
+        out.append(
+            dim(
+                'Once they\'re in poetry.toml, `wheelgap --fail-on missing` (or fail-on = "missing" in '
+                "[tool.wheelgap]) is the gate: the packages listed still show as source, and a change that adds an "
+                "index package needing a build shows it as missing and fails. wheelgap reads poetry.toml only, not "
+                "POETRY_INSTALLER_ONLY_BINARY, POETRY_INSTALLER_NO_BINARY or Poetry's global config, and doesn't "
+                "check git, path or URL dependencies."
             )
         )
         return out
@@ -1227,9 +1234,9 @@ def gate(
     except SourceError as e:
         return {"refused": str(e)}
     if source.kind not in (UV, "requirements"):
-        # A poetry.lock's settings are in poetry.toml and a pdm.lock's in pyproject.toml, which the check doesn't
-        # apply; a pylock.toml's go on the install command, which nothing here reads: the gate couldn't see them, so
-        # it would pass every build.
+        # A pdm.lock's settings are in pyproject.toml, which the check doesn't apply, and a pylock.toml's go on the
+        # install command, which nothing here reads: the gate couldn't see them, so it would pass every build. The
+        # check applies a poetry.lock's poetry.toml, but this input doesn't plan its allow lines yet.
         return {
             "refused": f"{source.label}: the Action's lockdown input takes a project's uv.lock or a requirements file; "
             "run wheelgap lockdown on it for the plan"

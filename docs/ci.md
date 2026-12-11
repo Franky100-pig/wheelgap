@@ -55,9 +55,11 @@ jobs:
 ```
 
 - `args` starts with the lockfile: a project's `uv.lock`, or a requirements file. A `poetry.lock`, `pdm.lock` or
-  `pylock.toml` is refused, since the gate can't see their settings (`poetry.toml`, `pyproject.toml`'s
-  `[tool.pdm.resolution]`, or the install command); run `wheelgap lockdown` on them for the plan. `args` can't set
-  `--fail-on`, `--exit-zero`, `--json`, `--markdown`, `--lockdown` or `--write`, which the Action sets itself.
+  `pylock.toml` is refused: the Action doesn't plan a `poetry.toml`'s lines yet, and the gate can't see the others'
+  settings (`pyproject.toml`'s `[tool.pdm.resolution]`, or the install command). Run `wheelgap lockdown` on them for
+  the plan; for a `poetry.lock`, `wheelgap --fail-on missing` is the gate once the keys are in `poetry.toml`. `args`
+  can't set `--fail-on`, `--exit-zero`, `--json`, `--markdown`, `--lockdown` or `--write`, which the Action sets
+  itself.
 - Without `comment: true`, drop `pull-requests: write`: the job summary has everything.
 - A package wheelgap couldn't look up fails the gate too, as it does with `--fail-on missing`.
 - `lockdown` can't be combined with `dist` or `watch`.
@@ -322,8 +324,9 @@ jobs:
   `--glibc`, `--musl`, `--macos`, `--distro`, `--ios`, `--android-api` and `--dockerfile`; anything else exits 2. The step exits 1 when something
   got worse and 0 when nothing did, but only when `wheelgap diff`'s exit code and its report agree; anything else, such
   as bad input or a run that printed no report, exits 2.
-- The lockfile must exist on both sides: one the pull request adds exits 2. A requirements file that includes others
-  with `-r` or `-c` exits 2 too, because only the lockfile itself (and the `pyproject.toml` beside it) is read from git.
+- The lockfile must exist on both sides: one the pull request adds exits 2. A requirements file's `-r` and `-c`
+  includes are read from the same git ref on the old side, so a change to one of them is compared too; an include
+  that's a URL or points outside the repository still exits 2.
 - `compare-to: base` needs a `pull_request` event and the commit `actions/checkout` checks out for it by default: the
   merge of the pull request into its base branch. It compares with that merge commit's first parent, the base branch the
   pull request is merged onto, and fetches it if the checkout is shallow (the default). When the

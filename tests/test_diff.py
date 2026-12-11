@@ -715,6 +715,34 @@ def test_diff_reads_a_git_ref(fake_pypi, repo, capsys):
 
 
 @needs_git
+def test_diff_reads_requirements_includes_from_a_git_ref(fake_pypi, tmp_path, monkeypatch, capsys):
+    # #1025: the base side of a compare-to gate is a git ref, so its -r/-c files must come from that commit too.
+    git("init", "-q", cwd=tmp_path)
+    (tmp_path / "requirements").mkdir()
+    (tmp_path / "requirements.txt").write_text("-r requirements/base.txt -c requirements/pins.txt\n", encoding="utf-8")
+    (tmp_path / "requirements" / "base.txt").write_text("purewheel==3.1\n", encoding="utf-8")
+    (tmp_path / "requirements" / "pins.txt").write_text("purewheel==3.1\n", encoding="utf-8")
+    git("add", ".", cwd=tmp_path)
+    git("commit", "-q", "-m", "old", cwd=tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["HEAD:requirements.txt", "requirements.txt", *TWO_TARGETS]) == 0
+    assert capsys.readouterr().out.splitlines() == ["Nothing got worse."]
+
+
+@needs_git
+def test_diff_refuses_an_include_outside_the_git_ref(fake_pypi, tmp_path, monkeypatch, capsys):
+    git("init", "-q", cwd=tmp_path)
+    (tmp_path / "requirements.txt").write_text("-r ../outside.txt\n", encoding="utf-8")
+    git("add", "requirements.txt", cwd=tmp_path)
+    git("commit", "-q", "-m", "old", cwd=tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["HEAD:requirements.txt", "requirements.txt", *TWO_TARGETS]) == 2
+    assert "outside the repository" in capsys.readouterr().err
+
+
+@needs_git
 def test_diff_reads_a_git_ref_json(fake_pypi, repo, capsys):
     assert main(["HEAD:uv.lock", "uv.lock", *TWO_TARGETS, "--json"]) == 1
     data = json.loads(capsys.readouterr().out)

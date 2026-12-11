@@ -255,6 +255,8 @@ class Source:
     # and wheels (see check.pdm_target_value).
     pdm_targets: list[dict] = field(default_factory=list)
     pdm_target_note: str | None = None
+    # poetry.lock only: what to say about the poetry.toml installer settings applied to it, when it has any.
+    poetry_build_note: str | None = None
     # Scripts and pyproject.toml: uv's exclude-newer (#521). A file uploaded at or after the cutoff isn't installed;
     # exclude-newer-package gives the packages it names their own cutoff, or none (uv's `false`: None here).
     exclude_newer: datetime | None = None
@@ -1649,6 +1651,71 @@ def _poetry_edges(p: dict) -> list[Edge]:
 
 
 def parse_poetry_lock(path: Path) -> Source:
+    source = _parse_poetry_lock(path)
+    _poetry_build_restrictions(path, source)
+    return source
+
+
+def _poetry_filter(config: Path, key: str, value: object) -> frozenset[str]:
+    """An [installer] only-binary or no-binary value as Poetry's PackageFilterPolicy holds it (Poetry 2.5.3): a
+    string is split on commas, each name canonicalized, and "true"/"1" mean :all:, "false"/"0" :none:; a list is
+    taken as it is, so a name in it matches only when written in canonical form (as `poetry config` writes it)."""
+    if not value and not isinstance(value, str) or value == "":
+        return frozenset()  # Poetry reads false, an empty list or an empty string as no list
+    if isinstance(value, str):
+        if value in ("true", "false", "1", "0"):
+            return frozenset([":all:" if value in ("true", "1") else ":none:"])
+        names = [n for v in value.split(",") if (n := v.strip())]
+        return frozenset(n if re.match(r":(all|none):", n) else canonicalize_name(n) for n in names)
+    if isinstance(value, list) and all(isinstance(n, str) for n in value):
+        return frozenset(value)
+    # Poetry fails on anything else (true, a number) when it installs.
+    raise SourceError(f"{config}: [installer] {key} must be a string or a list of strings")
+
+
+def _poetry_build_restrictions(path: Path, source: Source) -> None:
+    """Apply the installer.only-binary and installer.no-binary settings of the poetry.toml beside the lock, as Poetry
+    2.2.0 and later's Chooser.choose_for does for packages from an index: a name in one list wins over the other's
+    :all:. Poetry builds git, directory, file and url packages whatever they say, and wheelgap skips those."""
+    config = _input_folder(path) / "poetry.toml"
+    if not config.is_file():
+        return
+    try:
+        installer = tomllib.loads(config.read_text(encoding="utf-8-sig")).get("installer", {})
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise SourceError(f"{config}: can't read it for its installer settings ({e})") from None
+    if not isinstance(installer, dict):
+        raise SourceError(f"{config}: installer must be a table")
+    only = _poetry_filter(config, "only-binary", installer.get("only-binary"))
+    no = _poetry_filter(config, "no-binary", installer.get("no-binary"))
+    if not only and not no:
+        return
+    relies_on_22 = False
+    for pkg in source.packages:
+        if pkg.skip:
+            continue
+        name = pkg.key
+        restrictions = []
+        if name in only or (":all:" in only and name not in no):
+            pkg.only_binary = True
+            restrictions.append(f"{config.name} installer.only-binary")
+        if name in no or (":all:" in no and name not in only):
+            pkg.no_binary = True
+            restrictions.append(f"{config.name} installer.no-binary")
+        relies_on_22 |= (":all:" in only and name in no) or (":all:" in no and name in only)
+        pkg.install_policy = ", ".join(restrictions) or None
+    keys = " and ".join(f"installer.{k}" for k, v in (("only-binary", only), ("no-binary", no)) if v)
+    note = (
+        f"{config.name}'s {keys} applied as Poetry 2.2.0 or later reads them; POETRY_INSTALLER_ONLY_BINARY and "
+        "POETRY_INSTALLER_NO_BINARY override them, and a key it leaves out can come from Poetry's global config, "
+        "which wheelgap doesn't read"
+    )
+    if relies_on_22:
+        note += "; Poetry 2.0 and 2.1 refuse both files of a package named in one list while the other is :all:"
+    source.poetry_build_note = note
+
+
+def _parse_poetry_lock(path: Path) -> Source:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     metadata = data.get("metadata", {})
     legacy_files = metadata.get("files", {})
