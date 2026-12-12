@@ -3798,6 +3798,47 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             restore_uv_python_files(needed, pythons)
     skipped = [p for p in packages if p.skip]
     rows = [r for r in check(sources, targets) if r.needed]
+    source_of = {id(p): s for s in sources for original in s.packages for p in original.variants}
+    # A lock resolved below a checked Python has no reason to keep a dependency marker that can't change within its
+    # requires-python (#1039). Read the parents' own requirements for those Pythons and drop the children uv wouldn't
+    # install. Nothing is fetched offline or from another index; an unreadable parent leaves its child in place.
+    parents: fix.UvParents | None = None
+    marker_skips: dict[str, dict[Target, tuple[str, str]]] = {}
+    outside_locks = [
+        (s, [t for t in targets if t.python in set(pythons_outside_lock(s, targets))])
+        for s in sources
+        if s.uv_packages is not None and s.pyproject_extras is None and pythons_outside_lock(s, targets)
+    ]
+    if outside_locks and not offline:
+        gap_keys = {r.package.key for r in rows if not r.ok}
+        for s, outside_targets in outside_locks:
+            if not gap_keys:
+                break
+            if parents is None:
+                parents = fix.UvParents(
+                    private=origin.private_names(sources, simple_index=index_url),
+                    simple_index=index_url,
+                    read_cache=cached["read_cache"],
+                    write_cache=cached["write_cache"],
+                )
+            for target in outside_targets:
+                for key, (parent, marker) in parents.excluded_by_marker(s, target, gap_keys).items():
+                    for r in rows:
+                        if r.package.key == key and source_of.get(id(r.package)) is s:
+                            r.results[target] = Status.NOT_NEEDED
+                            marker_skips.setdefault(key, {})[target] = (parent, marker)
+    gap_names = {r.package.key: r.package.name for r in rows}  # keep names of rows that become all n/a
+    rows = [r for r in rows if r.needed]
+    if marker_skips and not quiet:
+        by_reason: dict[tuple[str, str], list[str]] = {}
+        for key, targets_skipped in marker_skips.items():
+            for target, skip_reason in targets_skipped.items():
+                by_reason.setdefault(skip_reason, []).append(f"{gap_names.get(key, key)} on {target.python}")
+        for (parent, marker), items in sorted(by_reason.items()):
+            print(
+                f"wheelgap: note: {', '.join(items)} not installed ({parent} only needs it when {marker})",
+                file=sys.stderr,
+            )
     if pyodide_lock:
         apply_bundled(rows, targets, pyodide_lock)
     rows.sort(key=lambda r: r.package.key)
@@ -3892,7 +3933,6 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
     elsewhere = origin.other_index(index_url)
     index_how = "--index-url" if args.index_url is not None else "index-url in [tool.wheelgap]"
     notes_off = offline_how if offline else (index_how if elsewhere == "--index-url" else elsewhere)
-    source_of = {id(p): s for s in sources for original in s.packages for p in original.variants}
     # Each gap package's tracker page, for --explain's reasons, --json (tracker_url) and --markdown (#982). Only for
     # names known to be PyPI's (tracker.may_send, as for --notes) that the tracker's package list has a page for, and
     # never offline or from another index. Reading the list sends no package names.
@@ -4052,14 +4092,15 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
         upgrades = suggestions
         if upgrades is None:
             upgrades, unlooked = release_lookups(gaps, targets, sources, index_url, quiet, flag=asked_by)
-        source_of = {id(p): s for s in sources for original in s.packages for p in original.variants}
-        # A uv.lock's packages' requirements on a gap package, read only from PyPI's own hosts (#840).
-        parents = fix.UvParents(
-            private=origin.private_names(sources, simple_index=index_url),
-            simple_index=index_url,
-            read_cache=not (args.no_cache or args.online),
-            write_cache=not args.no_cache,
-        )
+        # A uv.lock's packages' requirements on a gap package, read only from PyPI's own hosts (#840). One reader
+        # also served the outside-lock marker check above, so its metadata fetches aren't repeated.
+        if parents is None:
+            parents = fix.UvParents(
+                private=origin.private_names(sources, simple_index=index_url),
+                simple_index=index_url,
+                read_cache=not (args.no_cache or args.online),
+                write_cache=not args.no_cache,
+            )
         fix_cells = fix.plan(gaps, targets, source_of, upgrades, fills or [], unlooked, parents)
         if parents.failed and not quiet:
             n = len(parents.failed)

@@ -747,6 +747,20 @@ def _edges(package: dict, extras: frozenset[str]) -> list[dict]:
     return out
 
 
+def _all_edges(package: dict) -> list[dict]:
+    """A uv.lock package's every dependency edge: its dependencies, the group of each extra it declares, and each dev
+    group (which `uv sync` installs unless it's told not to). For a project, what it asks for even when the extra or
+    group that asks for it can't be shown to be on (#1039)."""
+    optional = package.get("optional-dependencies", {})
+    groups = {name for name in optional if isinstance(name, str)} if isinstance(optional, dict) else set()
+    out = _edges(package, frozenset(canonicalize_name(name) for name in groups))
+    dev = package.get("dev-dependencies", {})
+    for group in dev.values() if isinstance(dev, dict) else []:
+        if isinstance(group, list):
+            out += [d for d in group if isinstance(d, dict)]
+    return out
+
+
 def _fork_holds(package: dict, target: Target) -> bool:
     """Whether uv locked this [[package]] entry for the target, by its resolution-markers (a fork per Python or
     platform): only when one of them holds there, or it has none. Undecided counts as not, so no claim is made."""
@@ -836,6 +850,77 @@ class UvParents:
             self._installed[id(source), target] = frozenset(reachable(source, target))
         return self._installed[id(source), target]
 
+    def excluded_by_marker(self, source: Source, target: Target, keys: Collection[str]) -> dict[str, tuple[str, str]]:
+        """Locked packages that no parent would install on `target` (#1039), as {child key: (parent name, marker)}.
+
+        uv writes a lock only for its requires-python, so it simplifies away a dependency marker that can't change
+        inside that range (`python_version < "3.15"` in a lock below 3.15). Checking that lock on 3.15 then follows
+        the edge and reports a gap for a package uv wouldn't install. Only for a target outside the lock's range:
+        read the parents' own Requires-Dist the way held_by does, and drop a child only when every installed parent
+        that reaches it has a requirement whose marker is certainly false there. An unreadable parent, a requirement
+        that doesn't name the child, or a marker wheelgap can't decide all leave the child in place. So does the
+        project itself (an editable or virtual package, for which uv records no requirements) when its own edges, in
+        any extra or dev group, ask for the child: the project can need it with no condition whatever its parents say.
+        An extra that may be on counts as on here, since uv installs what it asks for. A child the lock's `[manifest]`
+        overrides name is kept too, whatever its parents say: uv replaces every requirement on it with the override's
+        marker, and only that marker's extra part survives.
+        """
+        packages = source.uv_packages or []
+        if len(packages) != len(source.packages):
+            return {}
+        manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
+        overrides = manifest.get("overrides", [])
+        overridden = (
+            {key for o in overrides if isinstance(o, dict) and (key := _key(o)) is not None}
+            if isinstance(overrides, list)
+            else set()
+        )
+        installed = self.installed(source, target)
+        out: dict[str, tuple[str, str]] = {}
+        for j in sorted(installed):
+            child = source.packages[j]
+            if child.key not in keys or not packages[j].get("name"):
+                continue
+            if child.key in overridden:
+                continue  # uv replaces every requirement on it with the override's marker, keeping only its extra
+            blockers: list[tuple[str, str]] = []
+            for i in sorted(installed):
+                if i == j:
+                    continue
+                parent = packages[i]
+                name, src = parent.get("name"), parent.get("source")
+                if not isinstance(name, str) or not isinstance(src, dict):
+                    break  # nothing here says what it needs: don't claim uv skips the child
+                extras = self._asked_extras(source, i, target, installed)
+                if "editable" in src or "virtual" in src:
+                    # The project itself, or a virtual package: uv records no Requires-Dist to read, and one of its
+                    # extras may be on with no way to tell, so an edge that isn't certainly false keeps the child.
+                    if any(
+                        _narrows_to(d, packages[j])
+                        and marker_value(d.get("marker"), target, extras=extras) is not False
+                        for d in _all_edges(parent)
+                    ):
+                        break
+                    continue
+                if not _fork_holds(parent, target):
+                    continue
+                if not any(
+                    _narrows_to(d, packages[j]) and marker_value(d.get("marker"), target, extras=extras) is not False
+                    for d in _edges(parent, extras)
+                ):
+                    continue  # this package asks for no such child on the target, certainly
+                requires = self._requires_of(source, i, target)
+                if requires is None:
+                    break  # unread: don't claim uv wouldn't install the child here
+                matches = [m for k, _s, m in requires if k == child.key]
+                if not matches or any(marker_value(m, target, extras=extras) is not False for m in matches):
+                    break
+                blockers.append((name, matches[0] or ""))
+            else:
+                if blockers:
+                    out[child.key] = blockers[0]
+        return out
+
     def _extras(self, source: Source, i: int, target: Target, installed: frozenset[int]) -> frozenset[str]:
         """The extras a locked package is certainly installed with on `target`: those asked for by a plain dependency
         edge (not an optional one) of an installed package whose marker holds there. Fewer extras only leave
@@ -849,6 +934,22 @@ class UvParents:
                     continue
                 asked = d.get("extra", d.get("extras", []))
                 if isinstance(asked, list) and marker_value(d.get("marker"), target) is True:
+                    found |= {canonicalize_name(e) for e in asked if isinstance(e, str)}
+        return frozenset(found)
+
+    def _asked_extras(self, source: Source, i: int, target: Target, installed: frozenset[int]) -> frozenset[str]:
+        """The extras of package `i` that some installed package asks for on `target`, through any of its edges: its
+        dependencies, the groups of its own extras, and its dev groups, wherever the asking edge's marker isn't
+        certainly false. More than _extras, and deliberately so: a requirement behind an extra that may be on is one uv
+        installs, so excluded_by_marker keeps the child rather than claiming it drops it (#1039)."""
+        packages = source.uv_packages or []
+        found: set[str] = set()
+        for j in installed:
+            for d in _all_edges(packages[j]):
+                if not _narrows_to(d, packages[i]):
+                    continue
+                asked = d.get("extra", d.get("extras", []))
+                if isinstance(asked, list) and marker_value(d.get("marker"), target) is not False:
                     found |= {canonicalize_name(e) for e in asked if isinstance(e, str)}
         return frozenset(found)
 
