@@ -1442,6 +1442,44 @@ def test_an_error_after_a_finished_run_drops_the_builds(tmp_path):
     assert built_packages(log("pip-built.log") + notice) == [("nowheels", "0.9", False), ("psycopg2", "2.9.11", False)]
 
 
+def test_a_buildkit_error_only_counts_in_the_step_that_built_packages():
+    # The real install ran in #35, under GitHub Actions timestamps.
+    text = log("uv-built-docker.log")
+    unrelated = "#13 0.412 ERROR: config missing, using defaults\n"
+    assert built_packages(text + unrelated) == built_packages(text)
+    failed = text + "#35 501.0 error: Failed to prepare distributions\n"
+    assert built_packages(failed + unrelated) == []
+    # Another step finishing can't clear this failure. A successful retry in #35 can.
+    assert built_packages(failed + "#13 0.6 Installed 1 package in 1ms\n") == []
+    assert built_packages(failed + "#35 502.0 Installed 1 package in 1ms\n") == built_packages(text)
+    # Without a step on either side we can't rule out a failure in the install itself.
+    assert built_packages(text + "0.412 ERROR: install failed\n") == []
+    assert built_packages(log("uv-built.log") + unrelated) == []
+
+
+def test_buildkits_own_failure_summary_still_counts():
+    # A failed step's error is numbered, but BuildKit's summary at the end isn't, so the build still reads as failed.
+    text = log("uv-built-docker.log") + "#36 0.2 ERROR: Could not find a version that satisfies the requirement nope\n"
+    summary = "ERROR: failed to solve: process did not complete successfully: exit code: 1\n"
+    assert built_packages(text + summary) == []
+
+
+def test_buildkit_errors_after_pip_wheel_and_a_second_install():
+    text = (
+        "#7 0.1 Collecting nowheels==0.9\n"
+        "#7 0.2   Created wheel for nowheels: filename=nowheels-0.9-py3-none-any.whl\n"
+        "#7 0.3 Successfully built nowheels\n"
+        "#8 0.1       Built lz4==4.4.5\n"
+        "#8 0.2 Installed 1 package in 1ms\n"
+    )
+    assert built_packages(text + "#9 0.1 ERROR: config missing\n") == [
+        ("nowheels", "0.9", False),
+        ("lz4", "4.4.5", True),
+    ]
+    assert built_packages(text + "#7 0.4 ERROR: install failed\n") == []
+    assert built_packages(text + "#8 0.3   × Failed to prepare distributions\n") == []
+
+
 def test_the_build_environments_own_pip_doesnt_count():
     # pip -v: the pip that installs a build's dependencies logs its own lines, indented further. Its cython isn't
     # the one this run installed (from a wheel).

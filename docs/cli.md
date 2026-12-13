@@ -839,9 +839,13 @@ It reads a slow install too: one that works, but builds packages from source on 
 Docker build can take many minutes. When the log has no failed build, `--from-log` checks the packages it built
 instead: uv's `Built NAME==VERSION` lines, and pip's `Created wheel for NAME: filename=...` for a package the log
 collects from an index (a column-0 `Collecting NAME` line), once the install finishes (uv's `Installed N packages`,
-pip's `Successfully installed`, or `Successfully built NAME` for `pip wheel`). A run's own error line after that
-(`error:`, `ERROR:`, `×`) makes the log a failed one instead, so give it the install's output rather than a whole CI
-job's if a later step prints one. A local project, an editable install and a URL (uv's
+pip's `Successfully installed`, or `Successfully built NAME` for `pip wheel`). A later error line
+(`error:`, `ERROR:`, `×`) makes the log a failed one unless Docker BuildKit's step numbers show it came from
+another step. For example, if step `#35` built the packages, an `ERROR:` in `#13` is ignored when every build has a
+step number. BuildKit's own failure summary (`ERROR: failed to solve: ...`) has none, so a failed build still reads
+as failed. Without step numbers, give `--from-log` just the install's output if a later CI step prints an error.
+
+A local project, an editable install and a URL (uv's
 `Built NAME @ file:///...`, pip's `Processing ./src`, `Collecting NAME @ https://...`) are the project itself, so they
 aren't checked. A package built at two versions is an error, as is a log that built more than 100 (an install that
 refused wheels). A note names what was built, and another each built release that publishes no wheel for any Python

@@ -11,6 +11,7 @@ import codecs
 import re
 import shlex
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -572,20 +573,25 @@ def built_packages(text: str) -> list[tuple[str, str, bool]]:
     URL). A local project, an editable install and a URL are the project itself, not a missing wheel, so they don't
     count. For a log failed_builds finds no failure in: a slow install, which works but builds on the way. Only builds
     an install finished after count (uv's `Installed N packages`, pip's `Successfully installed`, or `pip wheel`'s
-    `Successfully built NAME` for the builds it names), and none if a column-0 error follows the last one: a failure
-    wheelgap can't read must stay an error, not read as a slow install.
+    `Successfully built NAME` for the builds it names), and none if a column-0 error follows the last one, unless
+    BuildKit puts it in a different step. A failure wheelgap can't read must stay an error.
     """
     built: dict[str, tuple[str, str, bool]] = {}
     pending: list[tuple[str, str, bool]] = []  # built since the last finished install
     indexed: set[str] = set()  # pip: names collected from an index in this run
-    failed_after = False  # a column-0 error line since the last finished install
-    for line in _plain_lines(text):
+    build_steps: set[str | None] = set()  # BuildKit steps that built packages, or None for unnumbered lines
+    failed_steps: set[str | None] = set()  # a column-0 error since the step's last finished install
+    for step, line in _plain_lines(text):
         if _FINISHED.match(line):
             for done in pending:
                 _add_built(built, done)
             pending.clear()
             indexed.clear()  # the next pip run starts afresh
-            failed_after = False
+            # Only a retry in the same step can clear its error. Without a step, keep the last finish as before.
+            if step is None:
+                failed_steps.clear()
+            else:
+                failed_steps.difference_update((step, None))
             continue
         if m := _PIP_BUILT.match(line):
             names = {canonicalize_name(n) for n in m.group(1).split()}
@@ -594,7 +600,10 @@ def built_packages(text: str) -> list[tuple[str, str, bool]]:
                 pending.remove(done)
             continue
         if _RUN_ERROR.match(line):
-            failed_after = True
+            if step is None or step in build_steps:
+                failed_steps.add(step)
+            elif None in build_steps:
+                failed_steps.add(None)
         if m := _COLLECT.match(line):
             key = canonicalize_name(m.group(1))
             if m.group(2).lstrip().startswith("@") or _COLLECT_FROM_URL.match(m.group(2)):
@@ -614,7 +623,8 @@ def built_packages(text: str) -> list[tuple[str, str, bool]]:
                 found = (m.group(1), str(wheel_version), False)
         if found is not None:
             pending.append(found)
-    if failed_after:
+            build_steps.add(step)
+    if failed_steps:
         return []
     return list(built.values())
 
@@ -717,16 +727,15 @@ def log_source(failures: list[tuple[str, str | None]]) -> Source:
     return source
 
 
-def _plain_lines(text: str) -> list[str]:
-    """Log lines with colour codes, GitHub Actions timestamps and BuildKit prefixes skipped."""
-    lines: list[str] = []
+def _plain_lines(text: str) -> Iterator[tuple[str | None, str]]:
+    """BuildKit step (if known) and log line without colour codes, GitHub Actions timestamps or BuildKit prefixes."""
     for line in _ANSI.sub("", text).splitlines():
         if m := _TIMESTAMP.match(line):
             line = line[m.end() :]
         if m := _BUILDKIT.match(line):
-            line = line[m.end() :]
-        lines.append(line)
-    return lines
+            yield m.group("step"), line[m.end() :]
+        else:
+            yield None, line
 
 
 def _pip_build_platform(name: str) -> str | None:
@@ -767,7 +776,7 @@ def log_install_target(text: str, *, need_python: bool = True, need_platform: bo
     platforms: dict[str, str] = {}
     named: set[str] = set()  # each platform the pip paths name, `linux-*` ones as named, the others as mapped
     unmapped: list[str] = []
-    for line in _plain_lines(text):
+    for _, line in _plain_lines(text):
         if m := _UV_INTERPRETER.match(line):
             pythons[f"{m.group(1)}.{int(m.group(2))}" + ("t" if m.group(3) else "")] = "uv interpreter line"
         elif m := _UV_ENVIRONMENT.match(line):
