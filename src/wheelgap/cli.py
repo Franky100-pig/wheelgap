@@ -23,7 +23,21 @@ from packaging.markers import InvalidMarker, Marker
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
-from . import __version__, cache, condaforge, fix, gapwheels, ghrepo, lockdown, origin, piwheels, pypi, pytorch, share
+from . import (
+    __version__,
+    cache,
+    condaforge,
+    fix,
+    gapwheels,
+    ghrepo,
+    lockdown,
+    origin,
+    piwheels,
+    pypi,
+    pytorch,
+    share,
+    upstream,
+)
 from . import cutoff as upload_cutoffs
 from . import notes as tracker
 from . import suggest as release_suggest
@@ -67,6 +81,9 @@ from .dockerfile import (
 from .github import github_annotations, relative_path, workflow_command
 from .install_log import (
     LATEST_NOTE,
+    NO_FAILURE,
+    LogError,
+    built_packages,
     failed_builds,
     log_install_target,
     log_source,
@@ -1219,6 +1236,7 @@ def report_json(
     directory_inputs: list[dict[str, object]] | None = None,
     image_unread: bool = False,
     dockerfile_stage: tuple[str | None] | None = None,
+    from_log_kind: str | None = None,
     from_log_notes: list[dict[str, str]] | None = None,
     lockdown_plan: dict[str, object] | None = None,
     tracker_urls: dict[int, str] | None = None,
@@ -1367,6 +1385,8 @@ def report_json(
         report["dockerfile_warnings"] = dockerfile_warnings
     if directory_inputs:  # an input was a directory: the file read from each, and why
         report["directory_inputs"] = directory_inputs
+    if from_log_kind is not None:  # --from-log: a failed install, or a slow one that built from source
+        report["from_log"] = {"kind": from_log_kind}
     if from_log_notes is not None:  # --from-log: what it assumed, and versions the log doesn't name
         report["from_log_notes"] = from_log_notes
     if lockdown_plan is not None:  # --lockdown: the settings, and what they allow or can't
@@ -1755,6 +1775,7 @@ def render_markdown(
     fix_hint: str | None = None,
     not_covered: list[str] | None = None,
     tracker_urls: dict[int, str] | None = None,
+    from_log_kind: str | None = None,
 ) -> list[str]:
     """The same report as the text output, as GitHub-flavoured Markdown (for a job summary or a PR comment).
     `not_covered` says what a --dockerfile-inputs answer doesn't cover (dockerfile_qualifiers): the headline then
@@ -1785,6 +1806,13 @@ def render_markdown(
         out = [
             f"### wheelgap: every package has a wheel for {'all ' if n_t > 1 else ''}{n_t} target{'s' * (n_t > 1)}"
             + apart_from_ignored(rows),
+            "",
+        ]
+    if from_log_kind is not None:  # --from-log: say whether the log was a failed install or a slow one
+        out += [
+            "The install log has failed builds"
+            if from_log_kind == "failed"
+            else "The install log built these from source",
             "",
         ]
     pys = ", ".join(dict.fromkeys(t.python for t in targets))
@@ -2323,6 +2351,34 @@ def gap_wheel_candidates(
     candidates = [r for r in gaps if gapwheels.candidates(r, targets)]
     wanted = [r for r in candidates if gapwheels.eligible(r, source_of[id(r.package)], index_url, private)]
     return candidates, wanted, source_of, private
+
+
+def upstream_states(
+    cells: list[fix.Cell],
+    targets: list[Target],
+    sources: list[Source],
+    index_url: str | None,
+    *,
+    read_cache: bool = True,
+    write_cache: bool = True,
+) -> list[fix.Cell]:
+    """--fix: the cells, with where the wheel stands upstream on each gap that no newer release and no gap wheel fixes
+    (#1030). The tracker's feed is read in one request that names no package, only when such a gap belongs to a
+    package that is positively PyPI's (the gap wheel rule, gapwheels.eligible), and never when packages come from
+    another index. A feed that can't be fetched or read says nothing, with no note: the answer is the same as without
+    it, and nothing here changes a status or the exit code."""
+    if origin.other_index(index_url) is not None:
+        return cells
+    rows = fix.upstream_rows(cells)
+    if not rows:
+        return cells
+    _, wanted, _, _ = gap_wheel_candidates(rows, targets, sources, index_url)
+    if not wanted:
+        return cells
+    feed = upstream.load(read_cache=read_cache, write_cache=write_cache)
+    if feed is None:
+        return cells
+    return fix.with_upstream(cells, feed, {id(r) for r in wanted})
 
 
 def gap_wheel_fills(
@@ -3090,6 +3146,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 config["python"] = [sync_python]
         from_log_text: str | None = None
         from_log_assumed: str | None = None  # the note on what --from-log assumed, also in from_log_notes
+        from_log_kind: str | None = None  # --from-log: "failed", or "built" for a slow install (#1067)
         if args.from_log is not None and not args.dockerfile and not (args.python and args.target):
             from_log_text = read_log(args.from_log)
             logged = log_install_target(from_log_text, need_python=not args.python, need_platform=not args.target)
@@ -3264,21 +3321,38 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             check_index_url()  # WHEELGAP_INDEX_URL only matters for the JSON API
         if args.from_log is not None:
             log_text = from_log_text if from_log_text is not None else read_log(args.from_log)
-            failures = failed_builds(log_text, other_index=origin.other_index(index_url) is not None)
+            built: list[tuple[str, str, bool]] = []  # (name, version, by uv): a slow install's builds
+            try:
+                failures = failed_builds(log_text, other_index=origin.other_index(index_url) is not None)
+            except LogError as e:
+                # A log with no failure may still be a slow install: what it built from source on the way (#1054).
+                # A failure in the log always comes first, so these are read only when there's none.
+                if e.kind != NO_FAILURE or not (built := built_packages(log_text)):
+                    raise
+                failures = [(name, version) for name, version, _ in built]
+            from_log_kind = "built" if built else "failed"
             on_pypy = ran_on_pypy(log_text)
             from_uv = uv_failed_names(log_text)  # uv's failed builds follow uv's Requires-Python rule (restored below)
+            from_uv |= {canonicalize_name(name) for name, _, by_uv in built if by_uv}
             if on_pypy:
+                why = "why it built from source there" if built else "why the build failed there"
                 print(
                     "wheelgap: note: the install log's build ran on PyPy, and wheelgap checks CPython wheels "
-                    "only: the answers are for CPython and don't say why the build failed there (PyPy wheels "
-                    "carry pp tags, such as pp311, not cp ones)",
+                    f"only: the answers are for CPython and don't say {why} (PyPy wheels carry pp tags, such as "
+                    "pp311, not cp ones)",
                     file=sys.stderr,
                 )
             listed = ", ".join(
                 f"{name} {version}" if version else f"{name} (the log doesn't name the version)"
                 for name, version in failures
             )
-            print(f"wheelgap: note: the install log says these failed to build: {listed}", file=sys.stderr)
+            if built:
+                print(
+                    f"wheelgap: note: the install log has no failed build, but it built these from source: {listed}",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"wheelgap: note: the install log says these failed to build: {listed}", file=sys.stderr)
             sources = [log_source(failures)]
         else:
             if args.dist:
@@ -3913,12 +3987,23 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             if not on_pypy and (
                 fits := [t.label(multi_py) for t, status in r.results.items() if status == Status.WHEEL]
             ):
+                did = "built" if built else "failed to build"
                 print(
-                    f"wheelgap: note: the install log says {r.package.name} failed to build, but "
+                    f"wheelgap: note: the install log says {r.package.name} {did}, but "
                     f"{r.package.name} {r.package.version} has a wheel for {', '.join(fits)}: the log likely "
                     "comes from another platform or Python than the one checked (-p, -t)",
                     file=sys.stderr,
                 )
+            if built and r.package.version and r.package.files and not any(f.endswith(".whl") for f in r.package.files):
+                # Moving to another Python or platform changes nothing for these: only the project can (#1054).
+                message = (
+                    f"{r.package.name} {r.package.version} publishes no wheel for any Python or platform, only its "
+                    "sdist, so every install builds it"
+                )
+                from_log_notes.append(
+                    {"name": r.package.name, "version": r.package.version, "kind": "sdist-only", "message": message}
+                )
+                print(f"wheelgap: note: {message}", file=sys.stderr)
     source_labels = [s.label for s in sources]
     install_sites = {path: f"{args.dockerfile}:{line}" for line, path in installs}
     display_labels = [
@@ -4110,6 +4195,14 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 f"({which}), so it can't say whether {'they hold' if n != 1 else 'it holds'} an upgrade back",
                 file=sys.stderr,
             )
+        fix_cells = upstream_states(
+            fix_cells,
+            targets,
+            sources,
+            index_url,
+            read_cache=not (args.no_cache or args.online),
+            write_cache=not args.no_cache,
+        )
         if look_up_build and build_info is None:  # --fix alone: only the sdists of gaps with no fix (#814)
             build_info = build_lookups(fix.buildable_rows(fix_cells))
         if build_info:
@@ -4360,6 +4453,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 if args.dockerfile
                 else None,
                 directory_inputs=directory_inputs_json(sources),
+                from_log_kind=from_log_kind if args.from_log is not None else None,
                 from_log_notes=from_log_notes if args.from_log is not None else None,
                 lockdown_plan=None
                 if lockdown_plan is None
@@ -4404,6 +4498,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                         fix_hint=fix_hint,
                         not_covered=not_covered,
                         tracker_urls=tracker_urls,
+                        from_log_kind=from_log_kind if args.from_log is not None else None,
                     ),
                     *fix.markdown_lines(fix_cells or [], multi_py, unlooked, fix_issues),
                     *gapwheels.markdown_lines(
