@@ -25,7 +25,7 @@ from packaging.version import InvalidVersion, Version
 from . import cache, origin, pypi
 from .check import marker_holds
 from .sources import Package, Source
-from .targets import DISTROS, Target
+from .targets import DISTROS, Target, TargetError, parse_version_pair
 
 RUST = "a Rust toolchain"
 CMAKE = "CMake and a C/C++ compiler"
@@ -299,6 +299,9 @@ class SystemPackages:
     # installing it is another way out of the source build: only on the release's own Python, and only when the
     # requirement accepts its version.
     prebuilt: tuple[str, str, str] | None = None
+    # The release named by the caller that made `prebuilt` available ("debian-12"), for the text and JSON. None
+    # when there is no prebuilt answer: a glibc floor alone doesn't name a release anyone asked for.
+    prebuilt_release: str | None = None
 
 
 # glibc floors read as RHEL 8 / RHEL 9 and their rebuilds (Rocky, Alma) or Amazon Linux 2023 (dnf), rather than Debian
@@ -409,6 +412,8 @@ _APT_PREBUILT: dict[str, tuple[tuple[int, int], dict[str, tuple[str, str]]]] = {
     ),
 }
 
+PREBUILT_RELEASES = frozenset(_APT_PREBUILT)  # the releases a caller may name for --build-info's own-build line
+
 # glibc floor -> the releases DISTROS names with it: 2.36 is Debian 12 alone, 2.31 is Debian 11 and Ubuntu 20.04.
 _GLIBC_RELEASES: dict[tuple[int, int], list[str]] = {}
 for _release, (_libc, _floor) in DISTROS.items():
@@ -430,13 +435,36 @@ def _apt_release(target: Target) -> str | None:
     return releases[0]
 
 
-def _prebuilt(package: Package, target: Target, install: str) -> tuple[str, str, str] | None:
+PREBUILT_PYTHON = "/usr/bin/python3"  # where the distro package lands, unlike a python:* image's /usr/local
+PREBUILT_ARCHES = frozenset({"linux-x86_64", "linux-aarch64"})  # Debian 12 has no riscv64 port (#1053)
+
+
+def named_release_for_glibc(version: str | None) -> str | None:
+    """The one Debian/Ubuntu release an explicitly passed glibc version names, or None: no version, a version no
+    release here has as its floor, or one two releases share. This is only for a value someone passed: the built-in
+    DEFAULT_GLIBC is 2.36 too, but on its own it names nothing."""
+    if not version:
+        return None
+    try:
+        floor = parse_version_pair(version, "glibc")
+    except TargetError:
+        return None
+    releases = _GLIBC_RELEASES.get(floor, [])
+    return releases[0] if len(releases) == 1 and releases[0] in _APT_PREBUILT else None
+
+
+def _prebuilt(package: Package, target: Target, install: str, named_release: str | None) -> tuple[str, str, str] | None:
     """The distro's own build of `package` on `target`, as (distro package, version, install command), or None: no
-    release the target
-    names, a Python that isn't that release's own, a package not checked here, or a version the project's requirement
-    wouldn't accept (Debian 12's numpy 1.24.2 can't stand in for a lock on numpy 2.3.4)."""
-    release = _apt_release(target)
-    if release is None:
+    release the caller named and the target confirms, an arch the release doesn't ship, a Python that isn't that
+    release's own, a package not checked here, or a version the project's requirement wouldn't accept (Debian 12's
+    numpy 1.24.2 can't stand in for a lock on numpy 2.3.4). Matching the glibc floor alone isn't enough: a plain
+    check at the default glibc, or a `python:` image built on the same release, would offer a package the image's
+    Python can't see."""
+    if (
+        named_release not in _APT_PREBUILT
+        or target.platform not in PREBUILT_ARCHES
+        or (release := _apt_release(target)) != named_release
+    ):
         return None
     python, packages = _APT_PREBUILT[release]
     found = packages.get(package.key)
@@ -471,11 +499,15 @@ def _dnf_python_headers(target: Target) -> str:
     return f"python{target.major}.{target.minor}-devel"
 
 
-def system_packages(info: BuildInfo, target: Target, package: Package | None = None) -> SystemPackages | None:
+def system_packages(
+    info: BuildInfo, target: Target, package: Package | None = None, named_release: str | None = None
+) -> SystemPackages | None:
     """What to install on `target`'s distro to build the release of `package` from source, or None: not a Linux
     target, or no requirement (whose marker holds on the target) proves a need. A pure backend proves none. A library
     LINKS names for the package is added where the distro has a command for it that works in a fresh image. With the
-    package, the distro's own build of it is named too where there is one (see _prebuilt)."""
+    package and a release the caller explicitly named (--distro/--glibc, config, or a debian:/ubuntu: base image),
+    the distro's own build of it is named too where there is one (see _prebuilt). `named_release` stays outside
+    Target: it says where the request came from, not what wheels the target accepts."""
     if target.platform.startswith("musl-"):
         family = "musl"
     elif target.platform.startswith("linux-"):
@@ -499,8 +531,17 @@ def system_packages(info: BuildInfo, target: Target, package: Package | None = N
         distro_python = (_dnf_python_headers(target),)
     # Always the headers: a Rust build can compile C through cffi as well (cryptography requires maturin and cffi,
     # and its install docs list python3-dev / python3-devel), and which ones don't isn't proven. Extra for PyO3 alone.
-    prebuilt = None if package is None else _prebuilt(package, target, command)
-    return SystemPackages(distro, f"{command} {' '.join(packages)}", packages, needs, distro_python, unnamed, prebuilt)
+    prebuilt = None if package is None else _prebuilt(package, target, command, named_release)
+    return SystemPackages(
+        distro,
+        f"{command} {' '.join(packages)}",
+        packages,
+        needs,
+        distro_python,
+        unnamed,
+        prebuilt,
+        prebuilt_release=named_release if prebuilt is not None else None,
+    )
 
 
 def _sdist(pkg: Package) -> str | None:

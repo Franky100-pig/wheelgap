@@ -40,7 +40,7 @@ from .sources import (
     select_pyproject_extras,
     uv_lock_settings_above,
 )
-from .targets import ALPINE_MUSL, DEBIAN_GLIBC
+from .targets import ALPINE_MUSL, DEBIAN_GLIBC, DISTROS
 
 # Debian release an official python X.Y tag that names none (python:3.13, python:3.13-slim) is built on, per Python.
 # Checked on Docker Hub 2026-11-10: 3.9 to 3.15 point at trixie; 3.7 and 3.8 stopped on bookworm, 3.6 on bullseye.
@@ -1166,6 +1166,46 @@ def _final_from(
         errors[number].line = number
         raise errors[number]
     return image, platform, number, used, global_args
+
+
+# The base images that are the distro itself, as opposed to a python:* image built on one of these releases.
+_DISTRO_IMAGES = frozenset({"debian", "ubuntu"})
+_UBUNTU_CODENAMES = {"focal": "20.04", "jammy": "22.04", "noble": "24.04"}
+
+
+def base_distro_release(image: str | None) -> str | None:
+    """The Debian/Ubuntu release a FROM names as its base image itself, or None: a python:* or uv image (built on a
+    Debian release but installing Python in /usr/local, so apt's python3 package would reach another interpreter),
+    another image, or a tag wheelgap can't tie to a release in DISTROS. The image as written after ARG expansion,
+    without a digest, is enough: a stage built FROM an earlier stage is followed by read_dockerfile/parse_image."""
+    if not image:
+        return None
+    image = image.split("@", 1)[0]
+    name, _, tag = image.rpartition(":") if ":" in image.rsplit("/", 1)[-1] else (image, "", "")
+    first, slash, path = name.partition("/")
+    if not (slash and (any(c in first for c in ".:") or first == "localhost" or first != first.lower())):
+        path = name
+    if path.startswith("library/"):
+        path = path[len("library/") :]  # Docker Hub's official images live under library/
+    if path not in _DISTRO_IMAGES or not tag:
+        return None
+    if path == "debian":
+        if tag in DEBIAN_GLIBC:
+            floor = DEBIAN_GLIBC[tag]
+            release = next(
+                (r for r, (_, libc_floor) in DISTROS.items() if r.startswith("debian-") and libc_floor == floor),
+                None,
+            )
+        elif tag.isascii() and tag.isdigit():
+            release = f"debian-{tag}"
+        else:
+            return None
+    elif re.fullmatch(r"\d+\.\d+", tag, re.ASCII):
+        release = f"ubuntu-{tag}"
+    else:
+        mapped = _UBUNTU_CODENAMES.get(tag)
+        release = f"ubuntu-{mapped}" if mapped else None
+    return release if release in DISTROS else None
 
 
 def parse_image(image: str, platform: str | None = None) -> ImageTarget:

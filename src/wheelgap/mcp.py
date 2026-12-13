@@ -610,7 +610,11 @@ TOOLS: list[dict[str, Any]] = [
             "CMake, Rust), plus a BLAS/LAPACK library for scipy, whose build docs name one (on RHEL or Amazon "
             "Linux a note says it's needed but not named): these are build tools, and other libraries the "
             "package links against (e.g. libxml2 and libxslt for lxml) aren't named, and absent targets have no "
-            "answer. A log that can't be read with "
+            "answer. On an x86_64 or aarch64 Linux target, build_packages can also have `prebuilt`: the distro's own "
+            "build of the package, with `package`, `version`, `command`, `release` and `python`. It is named only "
+            "when `glibc` explicitly names a Debian or Ubuntu release whose own python3 is the target Python and "
+            "the version it ships is one the project's requirement accepts; the command installs into "
+            "/usr/bin/python3, which a venv or uv environment won't see. A log that can't be read with "
             "certainty is an error, never a guess: one that "
             "names no failed or built package, one where which version failed isn't clear, or one that installed from "
             "another index than PyPI or with --find-links, unless the server's WHEELGAP_INDEX_URL points to that "
@@ -1703,6 +1707,7 @@ def _explain_install_failure(args: dict[str, Any]) -> dict[str, Any]:
     if size > _LOG_MAX_BYTES:
         raise ToolError(f"'log' is {size} bytes, over the 1 MB ({_LOG_MAX_BYTES} bytes) limit: pass a shorter log")
     pythons, platforms, versions = _pythons(args), _platforms(args), _versions(args)
+    named_release = build.named_release_for_glibc(versions.get("glibc"))
     try:
         targets = make_targets(pythons or None, platforms or None, **versions)
     except TargetError as e:
@@ -1768,7 +1773,7 @@ def _explain_install_failure(args: dict[str, Any]) -> dict[str, Any]:
         if builds is not None:
             info = builds.get(id(r))
             found = {
-                t: build.system_packages(info, t, Package(r.name, r.version))
+                t: build.system_packages(info, t, Package(r.name, r.version), named_release)
                 for t, s in r.statuses.items()
                 if info and s is Status.SOURCE
             }

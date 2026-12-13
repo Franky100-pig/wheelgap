@@ -3557,6 +3557,32 @@ def test_explain_install_failure_build_packages(fake_pypi, fake_files, tmp_path)
     assert bad["isError"] is True
 
 
+def test_explain_install_failure_build_packages_names_the_distro_build(fake_pypi, fake_files, tmp_path, monkeypatch):
+    """#1053: the tool says which release and interpreter a `prebuilt` command installs for, and only when the
+    caller named the release with glibc. The description tells an agent that too."""
+    from wheelgap.mcp import TOOLS
+
+    monkeypatch.setitem(FAKE_INDEX, "numpy", {"1.24.2": ["numpy-1.24.2.tar.gz"]})
+    fake_files.files["numpy-1.24.2.tar.gz"] = _sdist_bytes(
+        tmp_path, ("numpy-1.24.2/pyproject.toml", b'[build-system]\nrequires = ["setuptools", "cython>=3"]\n')
+    )
+    log = "× Failed to build `numpy==1.24.2`\n"
+    args = {"log": log, "python": "3.11", "targets": ["linux-x86_64"], "build_info": True}
+    (tool,) = [t for t in TOOLS if t["name"] == "explain_install_failure"]
+    assert "prebuilt" in tool["description"] and "/usr/bin/python3" in tool["description"]
+
+    plain = explain_failure(**args)["structuredContent"]["packages"][0]["build_packages"]["3.11 linux-x86_64"]
+    assert "prebuilt" not in plain  # no glibc passed: 2.36 is the default, not a named release
+    named = explain_failure(**args, glibc="2.36")["structuredContent"]["packages"][0]
+    assert named["build_packages"]["3.11 linux-x86_64"]["prebuilt"] == {
+        "package": "python3-numpy",
+        "version": "1.24.2",
+        "command": "apt-get update && apt-get install -y python3-numpy",
+        "release": "debian-12",
+        "python": "/usr/bin/python3",
+    }
+
+
 def _sdist_bytes(tmp_path, *members: tuple[str, bytes]) -> bytes:
     path = tmp_path / "sdist.tar.gz"
     with tarfile.open(path, "w:gz") as tar:

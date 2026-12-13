@@ -43,7 +43,17 @@ from . import notes as tracker
 from . import suggest as release_suggest
 from .api import explain_issues_urls, running_python
 from .badge import write_badge
-from .build import BuildInfo, describe, lookup_all, needs_for, no_compiled_files_answer, requires_for, shown
+from .build import (
+    PREBUILT_RELEASES,
+    BuildInfo,
+    describe,
+    lookup_all,
+    named_release_for_glibc,
+    needs_for,
+    no_compiled_files_answer,
+    requires_for,
+    shown,
+)
 from .check import (
     CELL,
     EXPLAIN_LIMIT,
@@ -75,6 +85,7 @@ from .dockerfile import (
     ImageTarget,
     InputsReport,
     UnknownImageError,
+    base_distro_release,
     dockerfile_requirements,
     read_dockerfile,
 )
@@ -1581,6 +1592,36 @@ def libc_versions(args: argparse.Namespace, config: dict) -> tuple[str, str]:
     return args.glibc or defaults.get("glibc", DEFAULT_GLIBC), args.musl or defaults.get("musl", DEFAULT_MUSL)
 
 
+def named_distro_release(
+    args: argparse.Namespace,
+    config_glibc: str | None,
+    config_distro: str | None,
+    image: ImageTarget | None,
+    unknown_image: UnknownImageError | None,
+) -> str | None:
+    """The Debian/Ubuntu release someone explicitly named, for --fix --build-info's own-build line: --distro or
+    --glibc (flag or [tool.wheelgap]), or a Dockerfile whose base is debian:/ubuntu: itself. A python:* or uv image
+    vetoes it even if a flag names a release: apt's package would land in the distro's /usr/bin/python3, which that
+    image doesn't use. DEFAULT_GLIBC isn't a name: the same floors are reached by not passing anything at all.
+    `config_glibc`/`config_distro` are the values read before the Dockerfile added its own libc to config."""
+    if image is not None:
+        return None
+    if unknown_image is not None and (base := base_distro_release(unknown_image.image)) is not None:
+        return base
+    for value, by_glibc in (
+        (args.glibc, True),
+        (args.distro, False),
+        (config_glibc, True),
+        (config_distro, False),
+    ):
+        if value and value.strip():
+            if by_glibc:
+                return named_release_for_glibc(value.strip())
+            name = DISTRO_ALIASES.get(value.strip().lower(), value.strip().lower())
+            return name if name in PREBUILT_RELEASES else None
+    return None
+
+
 def print_target_list(args: argparse.Namespace, config: dict) -> None:
     aliases: dict[str, list[str]] = {name: [] for name in PLATFORMS}
     for alias, name in ALIASES.items():
@@ -2969,6 +3010,8 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             return 0
         pyproject = find_pyproject(config_inputs or ([str(project)] if project else []))
         config = load_config(pyproject) if pyproject else {}
+        # Kept before a Dockerfile adds its image's libc to config: an image's glibc isn't a name someone passed.
+        config_glibc, config_distro = config.get("glibc"), config.get("distro")
         # quiet = true is a project default, so --from-log (which explains each package) on the command line wins over
         # it, as --no-quiet does; --quiet on the command line still applies.
         quiet = args.quiet if args.quiet is not None else config.get("quiet", False) and args.from_log is None
@@ -3186,6 +3229,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             from_log_assumed = f"checked {py_part} on {plat_part}; {advice}"
             print(f"wheelgap: note: {from_log_assumed}", file=sys.stderr)
         glibc_version, musl_version = libc_versions(args, config)
+        named_release = named_distro_release(args, config_glibc, config_distro, image, unknown_image)
         ci: dict[str, object] = getattr(args, "ci_config", None) or {}  # gh:: the repo's CI, at the fetched commit
         ci_pythons = _ci_list(ci, "python")
         ci_targets = _ci_list(ci, "targets")
@@ -4206,7 +4250,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
         if look_up_build and build_info is None:  # --fix alone: only the sdists of gaps with no fix (#814)
             build_info = build_lookups(fix.buildable_rows(fix_cells))
         if build_info:
-            fix_cells = fix.with_build(fix_cells, build_info)
+            fix_cells = fix.with_build(fix_cells, build_info, named_release)
     # The hint never makes a request: it reads only the list a --fix run left in the cache (kept for
     # cache.GAP_WHEELS_MAX_AGE), and only when a gap could use it. No hint when that list fills nothing; that is
     # silence, not "nothing fits": --fix itself fetches the list again before it says so (gap_wheel_fills).

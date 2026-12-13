@@ -21,6 +21,7 @@ from wheelgap.dockerfile import (
     _Shell,
     _ShellError,
     _syntax_directive,
+    base_distro_release,
     dockerfile_requirements,
     last_from,
     parse_from,
@@ -28,6 +29,28 @@ from wheelgap.dockerfile import (
     read_dockerfile,
 )
 from wheelgap.sources import SourceError, load_inputs
+
+
+@pytest.mark.parametrize(
+    ("image", "release"),
+    [
+        ("debian:12", "debian-12"),
+        ("debian:bookworm", "debian-12"),
+        ("debian:trixie", "debian-13"),
+        ("ubuntu:22.04", "ubuntu-22.04"),
+        ("ubuntu:jammy", "ubuntu-22.04"),
+        ("docker.io/library/debian:12@sha256:abc", "debian-12"),
+        ("python:3.13-slim", None),  # built on trixie, but its Python is in /usr/local
+        ("python:3.11-slim-bookworm", None),
+        ("ghcr.io/astral-sh/uv:python3.13-bookworm-slim", None),
+        ("debian", None),  # no tag and no release in DISTROS for bullseye's python: images here
+        ("debian:11", "debian-11"),
+        ("node:22-slim", None),
+        (None, None),
+    ],
+)
+def test_base_distro_release(image, release):
+    assert base_distro_release(image) == release
 
 
 @pytest.mark.parametrize(

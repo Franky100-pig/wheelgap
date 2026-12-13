@@ -34,7 +34,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from . import cache, gapwheels, pypi, upstream
-from .build import BLAS, RUST, BuildInfo, SystemPackages, system_packages
+from .build import BLAS, PREBUILT_PYTHON, RUST, BuildInfo, SystemPackages, system_packages
 from .check import (
     ABI3_ON_FREETHREADED,
     Row,
@@ -655,14 +655,15 @@ def _upstream_lines(name: str, cs: list[Cell], multi_py: bool) -> list[str]:
     return lines
 
 
-def with_build(cells: list[Cell], build_info: dict[int, BuildInfo]) -> list[Cell]:
+def with_build(cells: list[Cell], build_info: dict[int, BuildInfo], named_release: str | None = None) -> list[Cell]:
     """The cells, with `build` set on each one with no fix (a NO_FIX reason) whose target builds the release from
-    source, where `build_info` (--build-info's answers, by id() of the package) proves what the build needs."""
+    source, where `build_info` (--build-info's answers, by id() of the package) proves what the build needs.
+    `named_release` is the Debian/Ubuntu release the caller named, for --build-info's own-build line."""
     out = []
     for c in cells:
         info = build_info.get(id(c.row.package))
         if info is not None and _buildable(c):
-            c = replace(c, build=system_packages(info, c.target, c.row.package))
+            c = replace(c, build=system_packages(info, c.target, c.row.package, named_release))
         out.append(c)
     return out
 
@@ -2434,8 +2435,17 @@ def build_text(packages: SystemPackages, labels: str, code: Callable[[str], str]
     text += (f" ({'; '.join(extra)})" if extra else "") + f"; {build_clause(packages)}"
     if packages.prebuilt is not None:  # the distro's own build of the package, another way out of the source build
         version, install = packages.prebuilt[1:]
-        text += f". It also ships the release itself: {code(install)} ({version}), which installs on its own Python"
+        text += (
+            f". {_release_label(packages.prebuilt_release)} also packages this release for its own python3 "
+            f"({PREBUILT_PYTHON}; a venv or uv environment won't see it): {code(install)} ({version})"
+        )
     return text
+
+
+def _release_label(release: str | None) -> str:
+    """'debian-12' -> 'Debian 12', for the line that names the release whose package is on offer."""
+    name, _, version = (release or "").partition("-")
+    return f"{name.capitalize()} {version}".strip()
 
 
 def _build_lines(cs: list[Cell], multi_py: bool, code: Callable[[str], str]) -> list[str]:
@@ -2763,6 +2773,8 @@ def build_json(packages: SystemPackages) -> dict[str, object]:
                     "package": packages.prebuilt[0],
                     "version": packages.prebuilt[1],
                     "command": packages.prebuilt[2],
+                    "release": packages.prebuilt_release,
+                    "python": PREBUILT_PYTHON,
                 }
             }
             if packages.prebuilt is not None
