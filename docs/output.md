@@ -299,8 +299,11 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   libxslt for lxml, OpenSSL, libffi) isn't in `[build-system]` and isn't named.
 - The distro's own build of the package is named too where there is one to offer: Debian 12 and 13 and Ubuntu 22.04
   and 24.04 ship `lxml`, `numpy` and `scipy` prebuilt, and installing that is quicker than building it. It's offered
-  only when someone named that release — `--distro`/`--glibc` (flag or `[tool.wheelgap]`), or a Dockerfile whose base
-  is `debian:`/`ubuntu:` itself — on a linux-x86_64 or linux-aarch64 target; that release's own `python3` must be the
+  only when someone named that release — `--distro` (flag or `[tool.wheelgap]`), the `--glibc` flag, or a Dockerfile
+  whose base is `debian:`/`ubuntu:` itself, as long as the glibc checked is that release's (it is for `debian:12`,
+  the default; pass `--distro` for the others) — on a linux-x86_64 or linux-aarch64 target. A glibc in
+  `[tool.wheelgap]` isn't a name, since `wheelgap init` writes one for a `python:` image too. That release's own
+  `python3` must be the
   Python checked (apt installs into `/usr/bin/python3`'s site-packages, so a `python:3.13-slim` image or a venv gains
   nothing from Debian 12's `python3-numpy`), as must the version the release ships accept the project's requirement:
   Debian 12's numpy 1.24.2 for a lock on 1.24.2, or for `numpy>=1.20`, but not for a lock on 2.3.4. A plain check at
@@ -308,7 +311,7 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   and version it means:
 
   ```text
-    to build it from source on linux-x86_64, it needs at least a C/C++ compiler: apt-get update && apt-get install -y build-essential on Debian or Ubuntu (and python3-dev with the distro's own Python); these are build tools only: libraries the package links against (e.g. libxml2 and libxslt for lxml) aren't named. Debian 12 also packages this release for its own python3 (/usr/bin/python3; a venv or uv environment won't see it): apt-get update && apt-get install -y python3-numpy (1.24.2)
+    to build it from source on linux-x86_64, it needs at least a C/C++ compiler: apt-get update && apt-get install -y build-essential on Debian or Ubuntu (and python3-dev with the distro's own Python); these are build tools only: libraries the package links against (e.g. libxml2 and libxslt for lxml) aren't named. Debian 12 also packages 1.24.2, which the requirement accepts, for its own python3 (/usr/bin/python3; a venv or uv environment won't see it): apt-get update && apt-get install -y python3-numpy
   ```
 
   Alpine isn't covered: `--distro alpine` names musl 1.2, which is Alpine 3.13 and every release since, so its

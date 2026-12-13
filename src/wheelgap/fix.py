@@ -2436,8 +2436,8 @@ def build_text(packages: SystemPackages, labels: str, code: Callable[[str], str]
     if packages.prebuilt is not None:  # the distro's own build of the package, another way out of the source build
         version, install = packages.prebuilt[1:]
         text += (
-            f". {_release_label(packages.prebuilt_release)} also packages this release for its own python3 "
-            f"({PREBUILT_PYTHON}; a venv or uv environment won't see it): {code(install)} ({version})"
+            f". {_release_label(packages.prebuilt_release)} also packages {version}, which the requirement accepts, "
+            f"for its own python3 ({PREBUILT_PYTHON}; a venv or uv environment won't see it): {code(install)}"
         )
     return text
 

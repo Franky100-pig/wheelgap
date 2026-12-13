@@ -505,7 +505,7 @@ def system_packages(
     """What to install on `target`'s distro to build the release of `package` from source, or None: not a Linux
     target, or no requirement (whose marker holds on the target) proves a need. A pure backend proves none. A library
     LINKS names for the package is added where the distro has a command for it that works in a fresh image. With the
-    package and a release the caller explicitly named (--distro/--glibc, config, or a debian:/ubuntu: base image),
+    package and a release the caller explicitly named (--distro, the --glibc flag, or a debian:/ubuntu: base image),
     the distro's own build of it is named too where there is one (see _prebuilt). `named_release` stays outside
     Target: it says where the request came from, not what wheels the target accepts."""
     if target.platform.startswith("musl-"):

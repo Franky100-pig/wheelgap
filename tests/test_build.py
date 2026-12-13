@@ -1602,8 +1602,8 @@ def test_fix_names_the_distros_own_build(capsys, tmp_path, fake_pypi, fake_files
     base = ("-p", "3.11", "-t", "linux-x86_64", "--color", "never", "--fix", "--build-info")
     args = (*base, "--distro", "debian-12")
     prebuilt = (
-        "Debian 12 also packages this release for its own python3 (/usr/bin/python3; a venv or uv environment "
-        f"won't see it): {APT} python3-numpy (1.24.2)"
+        "Debian 12 also packages 1.24.2, which the requirement accepts, for its own python3 (/usr/bin/python3; a "
+        f"venv or uv environment won't see it): {APT} python3-numpy"
     )
 
     _, out, _ = run(capsys, str(tmp_path / "uv.lock"), *args)
@@ -1621,8 +1621,8 @@ def test_fix_names_the_distros_own_build(capsys, tmp_path, fake_pypi, fake_files
     _, out, _ = run(capsys, str(tmp_path / "uv.lock"), *args, "--markdown")
     assert f"`{APT} build-essential` on Debian or Ubuntu (and `python3-dev`" in out
     markdown = (
-        "Debian 12 also packages this release for its own python3 (/usr/bin/python3; "
-        f"a venv or uv environment won't see it): `{APT} python3-numpy` (1.24.2)"
+        "Debian 12 also packages 1.24.2, which the requirement accepts, for its own python3 (/usr/bin/python3; "
+        f"a venv or uv environment won't see it): `{APT} python3-numpy`"
     )
     assert markdown in out
 
@@ -1645,11 +1645,14 @@ def test_fix_names_a_distro_build_only_when_the_release_was_named(capsys, tmp_pa
         encoding="utf-8",
     )
     base = ("-p", "3.11", "--color", "never", "--fix", "--build-info")
-    line = "Debian 12 also packages this release for its own python3"
+    line = "Debian 12 also packages 1.24.2, which the requirement accepts, for its own python3"
     for target, image, flags, named in (
         ("linux-x86_64", "", (), False),  # a plain check: glibc 2.36 is the default, not a name
         ("linux-x86_64", "FROM python:3.13-slim\n", ("--glibc", "2.36"), False),  # its Python is in /usr/local
+        ("linux-x86_64", "FROM python:slim-bookworm\n", ("--glibc", "2.36"), False),  # a tag naming no Python too
+        ("linux-x86_64", "FROM ghcr.io/astral-sh/uv:debian\n", ("--glibc", "2.36"), False),
         ("linux-x86_64", "FROM debian:12\n", (), True),  # the base image is the distro itself
+        ("linux-x86_64", "FROM debian:bookworm-slim\n", (), True),
         ("linux-x86_64", "", ("--distro", "debian-12"), True),
         ("linux-x86_64", "", ("--distro", "bookworm"), True),  # a distro alias is still a name
         ("linux-riscv64", "", ("--distro", "debian-12"), False),
@@ -1665,7 +1668,11 @@ def test_fix_names_a_distro_build_only_when_the_release_was_named(capsys, tmp_pa
         built = json.loads(out)["packages"][0]["fix"][target]["build_packages"]
         assert ("prebuilt" in (built or {})) is named, (args, built)
 
-    # A name in [tool.wheelgap] counts too, without any flag.
+    # A glibc in [tool.wheelgap] isn't a name: `wheelgap init` writes it from a python:* image or a runner.
+    (tmp_path / "pyproject.toml").write_text('[tool.wheelgap]\nglibc = "2.36"\n', encoding="utf-8")
+    _, out, _ = run(capsys, lock, *base, "-t", "linux-x86_64")
+    assert line not in out
+    # A distro there is, without any flag.
     (tmp_path / "pyproject.toml").write_text('[tool.wheelgap]\ndistro = "debian-12"\n', encoding="utf-8")
     _, out, _ = run(capsys, lock, *base, "-t", "linux-x86_64")
     assert line in out
@@ -1690,7 +1697,7 @@ def test_fix_says_nothing_of_a_distro_build_it_cannot_vouch_for(capsys, tmp_path
 
     _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "linux-x86_64", "--fix", "--build-info")
 
-    assert f"{APT} build-essential" in out and "also packages this release" not in out
+    assert f"{APT} build-essential" in out and "also packages" not in out
 
 
 def test_fix_names_dnf_packages_on_rhel(capsys, tmp_path, fake_pypi, fake_files):

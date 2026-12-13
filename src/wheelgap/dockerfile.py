@@ -1190,6 +1190,7 @@ def base_distro_release(image: str | None) -> str | None:
     if path not in _DISTRO_IMAGES or not tag:
         return None
     if path == "debian":
+        tag = tag.removesuffix("-slim")  # debian:12-slim and debian:bookworm-slim are the same release
         if tag in DEBIAN_GLIBC:
             floor = DEBIAN_GLIBC[tag]
             release = next(
@@ -1206,6 +1207,21 @@ def base_distro_release(image: str | None) -> str | None:
         mapped = _UBUNTU_CODENAMES.get(tag)
         release = f"ubuntu-{mapped}" if mapped else None
     return release if release in DISTROS else None
+
+
+def python_image(image: str | None) -> bool:
+    """Whether a FROM names an official python or uv image, with any tag, even one parse_image can't read
+    (python:slim-bookworm, python:latest): its Python is in /usr/local, not the distro's /usr/bin/python3."""
+    if not image:
+        return False
+    image = image.split("@", 1)[0]
+    name = image.rpartition(":")[0] if ":" in image.rsplit("/", 1)[-1] else image
+    if name in (UV_IMAGE, "astral/uv", "docker.io/astral/uv"):
+        return True
+    first, slash, path = name.partition("/")
+    if slash and first in ("docker.io", "index.docker.io", "registry-1.docker.io"):
+        name = path
+    return name.removeprefix("library/") == "python"
 
 
 def parse_image(image: str, platform: str | None = None) -> ImageTarget:
