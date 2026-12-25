@@ -1110,6 +1110,10 @@ reads nothing. If the list can't be read, a note on stderr says so. With `--json
 [`gap_wheels`](output.md#fix), each package's `fix`, and the top-level `fix_summary` and `fix_commands`.
 Use `fix_commands` for exact argument arrays and expected versions where available. Entries with a `reason`
 instead of a command need manual attention; see [the JSON output](output.md#fix). There's no config key for it.
+When some checked targets have gaps with no known fix and another checked Python on the same platform installs
+everything from wheels, `--fix` (including `-q --fix` and `--markdown --fix`) ends with one line naming that Python
+and how to install with it (after the gap wheels when present); `--json --fix` puts the same under the top-level
+`fix_pythons` list ([details](output.md#fix)). Only Pythons that were already checked count.
 See [Installing from the gap wheel index](recipes.md#installing-from-the-gap-wheel-index).
 
 With `--explain` too, a target a newer official release fixes gets an `upgrade:` line first, and

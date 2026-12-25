@@ -689,6 +689,22 @@ expected release on each affected target before subsequent steps, and rerun whee
 directory, prerequisites or installer options are uncertain, there is a `reason` instead of a command.
 The list never supplies a gap-wheel installation command and never executes anything.
 
+The top-level `fix_pythons` list names a checked Python where everything installs from wheels, for the case where some
+checked targets have gaps with no fix (`fix_summary.none > 0`) and another *checked* Python on the same platform
+installs every package from wheels:
+
+```json
+[{"python": "3.14", "platforms": ["linux-x86_64"], "targets": ["3.14 linux-x86_64"],
+  "advice": "python3.14 -m pip install -r requirements.txt / uv venv -p 3.14"}]
+```
+
+Only Pythons that were already checked count: it makes no extra lookups. It is `[]` when no such Python exists, when
+every gap has a fix, when a target only passes via `--ignore NAME:TARGET`, when an input's `requires-python` leaves that
+Python out, or when `--dockerfile-inputs` left an install unseen. A single Python that covers every such platform is
+preferred over a separate newest one per platform; at the same minor, standard CPython comes before free-threaded
+builds. In text (and `-q --fix`) and `--markdown` output, the same line (`Everything installs from wheels on Python
+3.14 linux-x86_64: ...`) ends the `--fix` section, after the gap wheels when any are listed.
+
 With `--json --explain --fix`, each package also gets `gap_wheel`: an object keyed by target label (only the targets a
 gap wheel fills, so `{}` when none does) whose values have `wheel`, `url` and `sha256`, and `install` (the pip command)
 for inputs pip installs from as they are; a lockfile's entries have no `install`.

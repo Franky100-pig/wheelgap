@@ -420,6 +420,21 @@
                 "uv_may_fork": {"type": "integer", "minimum": 0, "description": "Gap cells of kind none with reason uv_may_fork."}
             }
         },
+        "fix_pythons": {
+            "type": "array",
+            "description": "Present only with --fix: checked Pythons where everything installs from wheels to suggest when some checked target has a gap with no known fix. Each entry names one Python and the platforms it covers, its checked targets (labelled as packages[].results keys) and the command advice to install with it. Only checked Pythons count; omitted or [] when none is clean. [] with --dockerfile-inputs runs that left an install line unseen.",
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["python", "platforms", "targets", "advice"],
+                "properties": {
+                    "python": {"type": "string", "description": "The checked Python version, e.g. \"3.14\"."},
+                    "platforms": {"type": "array", "items": {"type": "string"}, "description": "Platforms where this Python installs everything from wheels."},
+                    "targets": {"type": "array", "items": {"type": "string"}, "description": "The checked targets' labels."},
+                    "advice": {"type": "string", "description": "The install command hint to switch to this Python."}
+                }
+            }
+        },
         "lockdown": {
             "type": "object",
             "description": "Present only with --lockdown: the installer settings that stop every package from building from source at install time, except those in allowed. complete is false when a package in split or unknown, or uncovered, leaves the settings unable to cover every build; the exit code is then 1 (0 with --exit-zero), and 0 when complete is true.",

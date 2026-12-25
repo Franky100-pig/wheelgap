@@ -51,7 +51,7 @@ from .check import (
 from .cutoff import before_cutoff, current_time, describe, is_duration, parse_cutoff
 from .deps import METADATA_MAX_BYTES, _os_family
 from .origin import known_pypi
-from .sources import Package, Source, SourceError, _find_uv_settings, _script_metadata
+from .sources import Package, Source, SourceError, _find_uv_settings, _script_metadata, pythons_outside_lock
 from .suggest import DEADLINE, TIMEOUT, Suggestion, _has_wheel, _requires_pythons, _Seen
 from .targets import Target
 
@@ -2736,6 +2736,129 @@ def markdown_lines(
     if unlooked:
         out += [*unlooked, ""]
     return out
+
+
+@dataclass(frozen=True)
+class CleanPython:
+    """A checked Python on one or more platforms where every package checked there has a wheel (or isn't needed)."""
+
+    python: str
+    platforms: tuple[str, ...]
+    targets: tuple[Target, ...]
+    advice: str
+
+
+def _clean_advice(python: str, platform: str, sources: list[Source]) -> str:
+    """The install command hint for switching to `python` on `platform`, read only from the inputs already given."""
+    windows = platform.startswith("win")
+    pip_python = f"py -{python}" if windows else f"python{python}"
+    source = sources[0] if len(sources) == 1 else None
+    kind = source.kind if source is not None else None
+    if kind == "uv" and source is not None:
+        if source.uv_script is not None:  # a script's lock (`uv lock --script`): `uv run` syncs it on its own
+            return f"uv run -p {python} {source.uv_script}"
+        return f"uv sync -p {python}"
+    if kind == "script" and source is not None and source.path is not None:  # a PEP 723 script
+        return f"uv run -p {python} {source.path.name}"
+    if kind in ("requirements", "pylock") and source is not None:
+        name = source.path.name if source.path is not None else source.label
+        return f"{pip_python} -m pip install -r {name} / uv venv -p {python}"
+    if kind == "poetry":
+        return f"poetry env use {python if windows else f'python{python}'}"
+    if kind == "pdm":
+        return f"pdm use {python if windows else f'python{python}'}"
+    return f"{pip_python} -m pip install ... / uv venv -p {python}"
+
+
+def _clean_python_rank(version: str) -> tuple[tuple[int, ...], bool]:
+    """Sort key for max(): a newer Python beats an older one, and at the same minor standard CPython beats 3.14t."""
+    return _python_order(version)[0], not version.endswith("t")
+
+
+def clean_pythons(
+    rows: list[Row],
+    targets: list[Target],
+    fix_cells: list[Cell],
+    sources: list[Source],
+    *,
+    incomplete: bool = False,
+) -> list[CleanPython]:
+    """The checked Python(s) to name at the end of --fix (#1082): where some checked target has a gap with no known
+    fix (`NO_FIX`), a checked Python on the same platform that installs everything from wheels. Reads only the rows,
+    targets and fix cells already computed (no lookups). One Python covering every such platform is preferred over a
+    separate newest one per platform; at the same minor, standard CPython comes before free-threaded builds. Returns
+    [] when no Python is clean, every gap has a fix, or the run's inputs were left incomplete (--dockerfile-inputs)."""
+    gap_platforms_set = {c.target.platform for c in fix_cells if c.kind == NONE and c.reason in NO_FIX}
+    if not gap_platforms_set or incomplete:
+        return []
+    platforms = list(dict.fromkeys(t.platform for t in targets if t.platform in gap_platforms_set))
+
+    def clean_targets(plat: str) -> dict[str, list[Target]]:
+        by_python: dict[str, list[Target]] = {}
+        for t in targets:
+            if t.platform == plat:
+                by_python.setdefault(t.python, []).append(t)
+        clean: dict[str, list[Target]] = {}
+        for py, ts in by_python.items():
+            if any(pythons_outside_lock(s, ts, bounds_only=s.pyproject_extras is None) for s in sources):
+                continue  # an input's requires-python leaves this Python out
+            if all(
+                r.results.get(t) in (Status.WHEEL, Status.NOT_NEEDED) and t not in r.ignored for r in rows for t in ts
+            ):
+                clean[py] = ts
+        return clean
+
+    by_plat = {plat: clean_targets(plat) for plat in platforms}
+    common = set(by_plat[platforms[0]])
+    for plat in platforms[1:]:
+        common &= set(by_plat[plat])
+    picks: list[tuple[str, tuple[str, ...]]] = []
+    if common:
+        py = max(common, key=_clean_python_rank)
+        picks.append((py, tuple(platforms)))
+    else:
+        for plat in platforms:
+            if by_plat[plat]:
+                picks.append((max(by_plat[plat], key=_clean_python_rank), (plat,)))
+
+    out: list[CleanPython] = []
+    for py, plats in picks:
+        ts = tuple(t for plat in plats for t in by_plat[plat][py])
+        out.append(CleanPython(py, plats, ts, _clean_advice(py, plats[0], sources)))
+    return out
+
+
+def clean_python_lines(items: list[CleanPython]) -> list[str]:
+    """The end-of---fix line in text output (also kept by -q)."""
+    return [
+        f"Everything installs from wheels on Python {item.python} {', '.join(item.platforms)}: {item.advice}"
+        for item in items
+    ]
+
+
+def clean_python_markdown(items: list[CleanPython]) -> list[str]:
+    """The end-of---fix line in the Markdown report (empty when there's none)."""
+    out: list[str] = []
+    for item in items:
+        if out:
+            out.append("")
+        out.append(
+            f"Everything installs from wheels on Python {item.python} {', '.join(item.platforms)}: `{item.advice}`"
+        )
+    return out
+
+
+def clean_pythons_json(items: list[CleanPython], multi_py: bool) -> list[dict[str, object]]:
+    """--json --fix's top-level `fix_pythons` (`[]` when no checked Python is clean)."""
+    return [
+        {
+            "python": item.python,
+            "platforms": list(item.platforms),
+            "targets": [t.label(multi_py) for t in item.targets],
+            "advice": item.advice,
+        }
+        for item in items
+    ]
 
 
 def _gap_wheel_json(fill: gapwheels.Fill) -> dict[str, object]:

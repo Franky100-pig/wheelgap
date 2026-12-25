@@ -1965,6 +1965,26 @@ def test_check_lockfile_fix_labels_a_no_fix_cells_drops_like_results(fake_pypi, 
     assert fix["3.13 win-amd64"]["drops"] == {"version": "1.1", "targets": ["3.13 linux-x86_64"]}
 
 
+def test_check_lockfile_fix_returns_clean_pythons_with_full_labels(fake_pypi, gap_wheels, tmp_path):
+    path = tmp_path / "requirements.txt"
+    path.write_text("newpylag==1.0\n", encoding="utf-8")
+    (_, reply) = run(
+        init(),
+        call("check_lockfile", path=str(path), fix=True, python="3.14,3.15", targets=["linux-x86_64"]),
+    )
+    assert reply["result"]["isError"] is False
+    data = reply["result"]["structuredContent"]
+    assert data["fix_pythons"] == [
+        {
+            "python": "3.14",
+            "platforms": ["linux-x86_64"],
+            "targets": ["3.14 linux-x86_64"],
+            "advice": "python3.14 -m pip install -r requirements.txt / uv venv -p 3.14",
+        }
+    ]
+    assert "fix_pythons" in mcp._FIX_HELP
+
+
 def test_check_lockfile_fix_with_offline_is_a_tool_error_with_no_lookups(fake_pypi, gap_wheels, tmp_path):
     path = nowheels_requirements(tmp_path)
     (_, reply) = run(init(), call("check_lockfile", path=path, fix=True, offline=True, **FT_WIN_ARM))

@@ -376,7 +376,10 @@ No arguments.
   `fix_summary` counts them.
   `fix_commands` carries the same structured upgrade advice as the CLI, with full Python and platform labels in
   `targets` and `expect`. Entries without `command` require manual action; verify the expected versions before
-  running subsequent steps. See [JSON output](output.md#fix).
+  running subsequent steps. See [JSON output](output.md#fix);
+- `fix_pythons`: the same as `--json --fix`'s top-level [`fix_pythons`](output.md#fix) (checked Pythons where everything
+  installs from wheels, to suggest when some gaps have no fix), with full Python and platform labels in `targets` and
+  `[]` when none is clean.
 
 Without `fix`, none of these keys are returned and nothing is requested. With it, the server makes one request to
 wheelgap.github.io that names no package, and one request to pypi.org per gap package positively
