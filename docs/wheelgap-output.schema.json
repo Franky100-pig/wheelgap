@@ -422,16 +422,29 @@
         },
         "fix_pythons": {
             "type": "array",
-            "description": "Present only with --fix: checked Pythons where everything installs from wheels to suggest when some checked target has a gap with no known fix. Each entry names one Python and the platforms it covers, its checked targets (labelled as packages[].results keys) and the command advice to install with it. Only checked Pythons count; omitted or [] when none is clean. [] with --dockerfile-inputs runs that left an install line unseen.",
+            "description": "Present only with --fix (from 0.20.0 on): checked Pythons where everything installs from wheels on platforms that have gaps with no fix (fix_summary.none > 0 there), as the last line of --fix names them. Only Pythons that were checked count (no extra lookups); Pythons excluded by an input's requires-python, ignored gaps and incomplete --dockerfile-inputs checks don't count. Empty when no checked Python is clean on an unfixed platform, or when every gap has a fix.",
             "items": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["python", "platforms", "targets", "advice"],
                 "properties": {
-                    "python": {"type": "string", "description": "The checked Python version, e.g. \"3.14\"."},
-                    "platforms": {"type": "array", "items": {"type": "string"}, "description": "Platforms where this Python installs everything from wheels."},
-                    "targets": {"type": "array", "items": {"type": "string"}, "description": "The checked targets' labels."},
-                    "advice": {"type": "string", "description": "The install command hint to switch to this Python."}
+                    "python": {"type": "string", "description": "The clean Python version, as in targets[].python."},
+                    "platforms": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string"},
+                        "description": "Unfixed platforms where this Python installs everything from wheels, as in targets[].platform."
+                    },
+                    "targets": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string"},
+                        "description": "The clean target labels, as in targets[].label."
+                    },
+                    "advice": {
+                        "type": ["string", "null"],
+                        "description": "Plain-text command hint to install or create an environment on that Python, or null for wheel-only platforms (Pyodide, iOS, Android)."
+                    }
                 }
             }
         },

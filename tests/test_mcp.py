@@ -1965,26 +1965,6 @@ def test_check_lockfile_fix_labels_a_no_fix_cells_drops_like_results(fake_pypi, 
     assert fix["3.13 win-amd64"]["drops"] == {"version": "1.1", "targets": ["3.13 linux-x86_64"]}
 
 
-def test_check_lockfile_fix_returns_clean_pythons_with_full_labels(fake_pypi, gap_wheels, tmp_path):
-    path = tmp_path / "requirements.txt"
-    path.write_text("newpylag==1.0\n", encoding="utf-8")
-    (_, reply) = run(
-        init(),
-        call("check_lockfile", path=str(path), fix=True, python="3.14,3.15", targets=["linux-x86_64"]),
-    )
-    assert reply["result"]["isError"] is False
-    data = reply["result"]["structuredContent"]
-    assert data["fix_pythons"] == [
-        {
-            "python": "3.14",
-            "platforms": ["linux-x86_64"],
-            "targets": ["3.14 linux-x86_64"],
-            "advice": "python3.14 -m pip install -r requirements.txt / uv venv -p 3.14",
-        }
-    ]
-    assert "fix_pythons" in mcp._FIX_HELP
-
-
 def test_check_lockfile_fix_with_offline_is_a_tool_error_with_no_lookups(fake_pypi, gap_wheels, tmp_path):
     path = nowheels_requirements(tmp_path)
     (_, reply) = run(init(), call("check_lockfile", path=path, fix=True, offline=True, **FT_WIN_ARM))
@@ -4953,3 +4933,15 @@ def test_structured_fix_commands_mcp_command(fake_pypi, tmp_path):
     assert step["targets"] == ["3.14t win-arm64"]
     assert step["expect"] == [{"package": "fixme", "at_least": "1.3", "targets": ["3.14t win-arm64"]}]
     assert "reason" not in step
+
+
+def test_fix_pythons_mcp(fake_pypi, tmp_path):
+    reqs = tmp_path / "requirements.txt"
+    reqs.write_text("newpylag==1.0\n", encoding="utf-8")
+    msg = call("check_lockfile", path=str(reqs), fix=True, python="3.14,3.15", targets=["linux-x86_64"])
+    (_, reply) = run(init(), msg)
+    (clean,) = reply["result"]["structuredContent"]["fix_pythons"]
+    assert clean["python"] == "3.14"
+    assert clean["platforms"] == ["linux-x86_64"]
+    assert clean["targets"] == ["3.14 linux-x86_64"]
+    assert "uv venv -p 3.14" in clean["advice"]

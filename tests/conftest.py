@@ -22,10 +22,6 @@ FAKE_INDEX = {
             "newpylag-1.0.tar.gz",
         ]
     },
-    # Wheels for 3.14 on Linux, only an sdist for 3.15: #1082's clean-Python tests can give 3.15 a gap wheel too.
-    "oldpypkg": {
-        "1.0": ["oldpypkg-1.0-cp314-cp314-manylinux_2_17_x86_64.whl", "oldpypkg-1.0.tar.gz"],
-    },
     # The newest release is a pre-release with only an sdist; the newest final one has a wheel. --pre in a
     # requirements file makes pip 26.3 take 2.0rc1 (#634). 1.0 is last, so it's PyPI's "latest".
     "prelib": {"2.0rc1": ["prelib-2.0rc1.tar.gz"], "1.0": ["prelib-1.0-py3-none-any.whl", "prelib-1.0.tar.gz"]},

@@ -1255,7 +1255,6 @@ def report_json(
     gap_wheels: list[gapwheels.Fill] | None = None,
     pi_wheels: dict[int, piwheels.Hint] | None = None,
     fix_cells: list[fix.Cell] | None = None,
-    fix_pythons: list[dict[str, object]] | None = None,
     dockerfile_inputs: list[dict[str, str | int | list[str]]] | None = None,
     dockerfile_notes: list[dict[str, object]] | None = None,
     dockerfile_warnings: list[dict[str, object]] | None = None,
@@ -1270,6 +1269,7 @@ def report_json(
     lockdown_gate: dict[str, object] | None = None,
     github: dict[str, object] | None = None,
     targets_from: dict[str, object] | None = None,
+    fix_pythons: list[fix.CleanPython] | None = None,
 ) -> str:
     multi_py = len({t.python for t in targets}) > 1
     gaps = [r for r in rows if not r.ok]
@@ -1400,7 +1400,8 @@ def report_json(
     if fix_cells is not None:  # --fix: how many gap cells an upgrade, a gap wheel or nothing fixes
         report["fix_summary"] = fix.counts(fix_cells)
         report["fix_commands"] = fix.commands_json(fix_cells, multi_py)
-        report["fix_pythons"] = fix_pythons or []
+        clean = fix_pythons if fix_pythons is not None else fix.clean_pythons(rows, targets, fix_cells)
+        report["fix_pythons"] = fix.clean_pythons_json(clean, multi_py)
     if dockerfile_stage is not None:  # --dockerfile: the --dockerfile-target stage read, or null for the last one
         report["dockerfile_stage"] = dockerfile_stage[0]
     if dockerfile_inputs is not None:
@@ -4308,20 +4309,6 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
             build_info = build_lookups(fix.buildable_rows(fix_cells))
         if build_info:
             fix_cells = fix.with_build(fix_cells, build_info, named_release)
-    # --fix: a checked Python where everything installs from wheels, when some gaps have no fix (#1082). Reads
-    # only what the run already checked; left out when --dockerfile-inputs couldn't see every install line.
-    clean_items = (
-        fix.clean_pythons(
-            rows,
-            targets,
-            fix_cells,
-            sources,
-            incomplete=bool(args.dockerfile_inputs) and (bool(dockerfile_warnings) or unknown_image is not None),
-        )
-        if fix_cells is not None
-        else []
-    )
-    clean_json = fix.clean_pythons_json(clean_items, len({t.python for t in targets}) > 1)
     # The hint never makes a request: it reads only the list a --fix run left in the cache (kept for
     # cache.GAP_WHEELS_MAX_AGE), and only when a gap could use it. No hint when that list fills nothing; that is
     # silence, not "nothing fits": --fix itself fetches the list again before it says so (gap_wheel_fills).
@@ -4511,6 +4498,11 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 print(style.dim(f"could not check {r.package.name}: {r.package.error}"))
         return code
 
+    clean_pythons = (
+        fix.clean_pythons(rows, targets, fix_cells, sources, not_covered=bool(not_covered))
+        if fix_cells is not None
+        else None
+    )
     if args.json:
         print(
             report_json(
@@ -4531,7 +4523,6 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 issues_urls=issues_urls,
                 gap_wheels=fills,
                 fix_cells=fix_cells,
-                fix_pythons=clean_json,
                 pi_wheels=pi_wheels,
                 # As the Dockerfile's COPY names it: relative to the build context, with /, whatever the OS, the
                 # working directory or the way the context was given.
@@ -4584,6 +4575,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 else None,
                 github=getattr(args, "github", None),
                 targets_from=provenance or None,
+                fix_pythons=clean_pythons,
             )
         )
         return code
@@ -4620,7 +4612,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                     *gapwheels.markdown_lines(
                         fills or [], multi_py, fix.alternatives(fix_cells or []), fix.any_upgrade(fix_cells or [])
                     ),
-                    *(["", *fix.clean_python_markdown(clean_items)] if clean_items else []),
+                    *fix.clean_python_markdown(clean_pythons or []),
                     *(["", f"> **Warning:** {unseen_line}"] if unseen_line else []),
                     *dockerfile_markdown(dockerfile_results(dockerfile_notes)),
                     *(line for note in from_log_notes for line in ("", f"> **Note:** {note['message']}")),
@@ -4636,7 +4628,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
         *gapwheels.text_lines(
             fills or [], multi_py, fix.alternatives(fix_cells or []), fix.any_upgrade(fix_cells or [])
         ),
-        *fix.clean_python_lines(clean_items),
+        *fix.clean_python_lines(clean_pythons or []),
     ]
     total_pkgs = len(_group_rows(rows))
     answers = sdist_answers(gaps, targets, build_info, row_builds)  # --build-info's answers

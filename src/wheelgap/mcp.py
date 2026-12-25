@@ -216,9 +216,8 @@ _FIX_HELP = (
     "'fix_commands' gives the upgrades' steps: each entry has either 'command' (an argv list), 'cwd' and 'then' "
     "(argv lists to run after it), plus 'expect' (package, at_least, targets) to verify by checking again; or a "
     "'reason' and no command, and then never guess one. "
-    "When some gaps have no fix and another checked Python on the same platform installs everything from wheels, "
-    "'fix_pythons' names it ([{'python', 'platforms', 'targets', 'advice'}], [] when none; only checked Pythons "
-    "count, and it is [] when --dockerfile-inputs left an install unseen). "
+    "'fix_pythons' names any checked Python where everything installs from wheels on platforms that have gaps with no "
+    "fix (python, platforms, targets, advice; [] when none). "
     "It costs one request to wheelgap.github.io that names no package, plus one to pypi.org per gap package "
     "positively from PyPI for its release list, as --suggest does. The wheels are unofficial: built by wheelgap "
     "from the PyPI sdist, not by the package's maintainers, so tell the user that and ask before adding the index "
@@ -1645,10 +1644,6 @@ def _run_cli(
         result["gap_wheel_about"] = gapwheels.ABOUT
     if "fix_summary" in data:  # --fix: how many gap cells an upgrade, a gap wheel or nothing fixes
         result["fix_summary"] = data["fix_summary"]
-    if "fix_pythons" in data:
-        result["fix_pythons"] = [
-            item | {"targets": [label.get(t, t) for t in item["targets"]]} for item in data["fix_pythons"]
-        ]
     if "fix_commands" in data:
         result["fix_commands"] = [
             step
@@ -1657,6 +1652,10 @@ def _run_cli(
                 "expect": [e | {"targets": [label[t] for t in e["targets"]]} for e in step["expect"]],
             }
             for step in data["fix_commands"]
+        ]
+    if "fix_pythons" in data:
+        result["fix_pythons"] = [
+            entry | {"targets": [label[t] for t in entry["targets"]]} for entry in data["fix_pythons"]
         ]
     return result
 
